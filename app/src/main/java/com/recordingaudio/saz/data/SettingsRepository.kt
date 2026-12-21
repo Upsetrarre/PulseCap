@@ -42,6 +42,11 @@ class SettingsRepository(private val context: Context) {
         val FONT_SCALE = floatPreferencesKey("font_scale")
         val UI_ELEMENT_SCALE = floatPreferencesKey("ui_element_scale")
         val FLOATING_CONTROLS = booleanPreferencesKey("floating_controls_enabled")
+        val FLOATING_WAVEFORM = booleanPreferencesKey("floating_waveform_visible")
+        val BUBBLE_POS_X = intPreferencesKey("bubble_pos_x")
+        val BUBBLE_POS_Y = intPreferencesKey("bubble_pos_y")
+        val WAVEFORM_POS_X = intPreferencesKey("waveform_pos_x")
+        val WAVEFORM_POS_Y = intPreferencesKey("waveform_pos_y")
         val LOW_PERF_VISUALIZER = booleanPreferencesKey("low_perf_visualizer")
     }
 
@@ -70,6 +75,11 @@ class SettingsRepository(private val context: Context) {
                 fontScale = (prefs[Keys.FONT_SCALE] ?: 1.0f).coerceIn(0.70f, 1.40f),
                 uiElementScale = (prefs[Keys.UI_ELEMENT_SCALE] ?: 1.0f).coerceIn(0.70f, 1.40f),
                 floatingControlsEnabled = prefs[Keys.FLOATING_CONTROLS] ?: false,
+                floatingWaveformVisible = prefs[Keys.FLOATING_WAVEFORM] ?: false,
+                bubblePosX = prefs[Keys.BUBBLE_POS_X] ?: -1,
+                bubblePosY = prefs[Keys.BUBBLE_POS_Y] ?: -1,
+                waveformPosX = prefs[Keys.WAVEFORM_POS_X] ?: -1,
+                waveformPosY = prefs[Keys.WAVEFORM_POS_Y] ?: -1,
                 lowPerformanceVisualizer = prefs[Keys.LOW_PERF_VISUALIZER] ?: false
             )
         }
@@ -160,6 +170,24 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setFloatingControlsEnabled(enabled: Boolean) {
         context.pulseCapDataStore.edit { it[Keys.FLOATING_CONTROLS] = enabled }
+    }
+
+    suspend fun setFloatingWaveformVisible(visible: Boolean) {
+        context.pulseCapDataStore.edit { it[Keys.FLOATING_WAVEFORM] = visible }
+    }
+
+    suspend fun setBubblePosition(x: Int, y: Int) {
+        context.pulseCapDataStore.edit { prefs ->
+            prefs[Keys.BUBBLE_POS_X] = x
+            prefs[Keys.BUBBLE_POS_Y] = y
+        }
+    }
+
+    suspend fun setWaveformPosition(x: Int, y: Int) {
+        context.pulseCapDataStore.edit { prefs ->
+            prefs[Keys.WAVEFORM_POS_X] = x
+            prefs[Keys.WAVEFORM_POS_Y] = y
+        }
     }
 
     suspend fun setLowPerformanceVisualizer(enabled: Boolean) {

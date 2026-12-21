@@ -75,6 +75,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    var hasAttemptedAutoPreview: Boolean = false
+    var userDeclinedProjection: Boolean = false
+
     init {
         refreshCodecCapabilities()
         refreshPermissions()
@@ -114,12 +117,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun isOverlayGranted(): Boolean = app.permissionManager.isOverlayGranted()
     fun isFileAccessible(uriString: String): Boolean = app.fileManager.existsAndAccessible(uriString)
 
-    fun startRecording(resultCode: Int, dataIntent: Intent, preset: AudioQualityPreset) {
+    fun startCapturePreview(
+        resultCode: Int,
+        dataIntent: Intent,
+        preset: AudioQualityPreset,
+        startRecordingImmediately: Boolean = false
+    ) {
         val intent = Intent(app, AudioRecordingService::class.java).apply {
-            action = AudioRecordingService.ACTION_START
+            action = AudioRecordingService.ACTION_START_CAPTURE
             putExtra(AudioRecordingService.EXTRA_RESULT_CODE, resultCode)
             putExtra(AudioRecordingService.EXTRA_DATA_INTENT, dataIntent)
             putExtra(AudioRecordingService.EXTRA_PRESET, preset.name)
+            putExtra(AudioRecordingService.EXTRA_START_RECORDING_AFTER, startRecordingImmediately)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -128,11 +137,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.startService(intent)
             }
         } catch (e: Exception) {
-            app.logManager.logException("Service", "Failed to start AudioRecordingService", e)
-            _toastMessage.value = "Could not start service: ${e.message}"
+            app.logManager.logException("Service", "Failed to start capture preview service", e)
+            _toastMessage.value = "Could not start capture preview: ${e.message}"
         }
     }
 
+    fun startRecording(resultCode: Int, dataIntent: Intent, preset: AudioQualityPreset) {
+        startCapturePreview(resultCode, dataIntent, preset, startRecordingImmediately = true)
+    }
+
+    fun startRecordingWithExistingSession(preset: AudioQualityPreset) {
+        runCatching {
+            app.startService(
+                Intent(app, AudioRecordingService::class.java).apply {
+                    action = AudioRecordingService.ACTION_START
+                    putExtra(AudioRecordingService.EXTRA_PRESET, preset.name)
+                }
+            )
+        }.onFailure { err ->
+            app.logManager.logException("Service", "Failed starting recording on active capture", err)
+        }
+    }
+
+    fun stopCapturePreview() = sendServiceAction(AudioRecordingService.ACTION_STOP_CAPTURE)
     fun pauseRecording() = sendServiceAction(AudioRecordingService.ACTION_PAUSE)
     fun resumeRecording() = sendServiceAction(AudioRecordingService.ACTION_RESUME)
     fun stopRecording() = sendServiceAction(AudioRecordingService.ACTION_STOP)
@@ -252,7 +279,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun notifyServicePreferences(intervalMs: Long, lowPerf: Boolean) {
-        if (recordingSnapshot.value.state != RecordingState.IDLE) {
+        if (recordingSnapshot.value.isCaptureActive || recordingSnapshot.value.state != RecordingState.IDLE) {
             runCatching {
                 app.startService(
                     Intent(app, AudioRecordingService::class.java).apply {
@@ -299,9 +326,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setFloatingWaveformVisible(visible: Boolean) {
+        viewModelScope.launch {
+            if (visible && !app.permissionManager.isOverlayGranted()) {
+                _toastMessage.value = "Grant 'Display over other apps' to show the floating waveform."
+                app.logManager.log(LogSeverity.WARN, "Overlay", "User attempted showing floating waveform without overlay permission")
+                return@launch
+            }
+            app.settingsRepository.setFloatingWaveformVisible(visible)
+            runCatching {
+                app.startService(
+                    Intent(app, AudioRecordingService::class.java).apply {
+                        action = AudioRecordingService.ACTION_SET_FLOATING_WAVEFORM
+                        putExtra(AudioRecordingService.EXTRA_WAVEFORM_VISIBLE, visible)
+                    }
+                )
+            }.onFailure { err ->
+                app.logManager.logException("Service", "Failed setting floating waveform visibility", err)
+            }
+        }
+    }
+
+    fun toggleFloatingWaveform() {
+        setFloatingWaveformVisible(!recordingSnapshot.value.isFloatingWaveformVisible)
+    }
+
     fun syncOverlayIfEnabled() {
-        if (settings.value.floatingControlsEnabled && app.permissionManager.isOverlayGranted()) {
+        if (!app.permissionManager.isOverlayGranted()) return
+        if (settings.value.floatingControlsEnabled) {
             sendServiceAction(AudioRecordingService.ACTION_SHOW_OVERLAY)
+        }
+        if (settings.value.floatingWaveformVisible) {
+            runCatching {
+                app.startService(
+                    Intent(app, AudioRecordingService::class.java).apply {
+                        action = AudioRecordingService.ACTION_SET_FLOATING_WAVEFORM
+                        putExtra(AudioRecordingService.EXTRA_WAVEFORM_VISIBLE, true)
+                    }
+                )
+            }
         }
     }
 

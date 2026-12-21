@@ -1,19 +1,33 @@
 package com.recordingaudio.saz.overlay
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.recordingaudio.saz.MainActivity
@@ -25,336 +39,989 @@ import com.recordingaudio.saz.model.RecordingState
 import com.recordingaudio.saz.service.AudioRecordingService
 import com.recordingaudio.saz.storage.RecordingFileManager
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
- * Repaired optional draggable floating quick-control overlay.
+ * Independently draggable floating control bubble + radial menu + compact draggable
+ * floating time-domain PCM waveform overlay.
  *
- * Fixes applied:
- * - Removes FLAG_LAYOUT_NO_LIMITS (preventing offscreen placement on Android 12–16)
- * - Adds FLAG_NOT_TOUCH_MODAL and display cutout handling
- * - Clamps drag coordinates inside actual display bounds
- * - Adds explicit Close button (✕) alongside Start/Pause/Resume and Stop
- * - Syncs strictly to real AudioRecordingService state and never fakes status
- * - Logs exact WindowManager lifecycle errors with stack traces locally
+ * Key guarantees:
+ * - Bubble and floating waveform each own separate coordinates, layout params, and snap animators.
+ * - Both smoothly dock toward screen edges using a lightweight ValueAnimator inside safe cutout/bar insets.
+ * - Radial menu gives every button a full 48 dp touch target, higher elevation/z-order than the collapse
+ *   anchor, wider non-overlapping arc radius, and deferred post-click collapse so WindowManager never
+ *   detaches a view mid-dispatch.
+ * - Both overlays consume AudioRecordingService.snapshot as their single source of truth.
  */
 class FloatingControlManager(
     private val context: Context,
     private val logManager: LogManager,
     private val onAction: (String) -> Unit,
-    private val onCloseRequested: () -> Unit
+    private val onBubblePositionChanged: (Int, Int) -> Unit,
+    private val onWaveformPositionChanged: (Int, Int) -> Unit
 ) {
     private val windowManager: WindowManager? =
         context.applicationContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val touchSlop: Int = ViewConfiguration.get(context).scaledTouchSlop
 
-    private var rootView: LinearLayout? = null
-    private var statusDot: View? = null
-    private var stateText: TextView? = null
-    private var timerText: TextView? = null
-    private var primaryActionBtn: TextView? = null
-    private var stopActionBtn: TextView? = null
-    private var params: WindowManager.LayoutParams? = null
+    // Bubble overlay state
+    private var bubbleView: LinearLayout? = null
+    private var bubbleIconView: OverlayIconView? = null
+    private var bubbleRingBg: GradientDrawable? = null
+    private var bubbleSignalDot: View? = null
+    private var bubbleTimerText: TextView? = null
+    private var bubbleParams: WindowManager.LayoutParams? = null
+    private var bubbleSnapAnimator: ValueAnimator? = null
+    private var savedBubbleX: Int = -1
+    private var savedBubbleY: Int = -1
+
+    // Radial menu state
+    private var backdropView: View? = null
+    private var menuView: FrameLayout? = null
+    private var startResumeBtn: CircularActionButton? = null
+    private var pauseBtn: CircularActionButton? = null
+    private var stopBtn: CircularActionButton? = null
+    private var waveformBtn: CircularActionButton? = null
+    private var isExpanded: Boolean = false
+
+    // Compact floating waveform state (independent of bubble)
+    private var waveformWindowView: FrameLayout? = null
+    private var waveformCanvasView: FloatingWaveformView? = null
+    private var waveformParams: WindowManager.LayoutParams? = null
+    private var waveformSnapAnimator: ValueAnimator? = null
+    private var savedWaveformX: Int = -1
+    private var savedWaveformY: Int = -1
+
+    private var lastSnapshot: RecordingSnapshot = RecordingSnapshot()
 
     val isShowing: Boolean
-        get() = rootView != null && rootView?.isAttachedToWindow == true
+        get() = bubbleView != null && bubbleView?.isAttachedToWindow == true
+
+    val isMenuExpanded: Boolean
+        get() = isExpanded && menuView != null && menuView?.isAttachedToWindow == true
+
+    val isWaveformWindowShowing: Boolean
+        get() = waveformWindowView != null && waveformWindowView?.isAttachedToWindow == true
+
+    fun restoreBubblePosition(x: Int, y: Int) {
+        savedBubbleX = x
+        savedBubbleY = y
+    }
+
+    fun restoreWaveformPosition(x: Int, y: Int) {
+        savedWaveformX = x
+        savedWaveformY = y
+    }
+
+    /** Backwards-compatible delegate for callers restoring only bubble position. */
+    fun restorePosition(x: Int, y: Int) = restoreBubblePosition(x, y)
 
     @SuppressLint("ClickableViewAccessibility")
     fun show(snapshot: RecordingSnapshot): Boolean {
+        lastSnapshot = snapshot
         if (!Settings.canDrawOverlays(context)) {
             logManager.log(
                 LogSeverity.WARN,
                 "Overlay",
-                "Cannot display floating overlay: SYSTEM_ALERT_WINDOW permission not granted"
+                "Cannot display floating bubble: SYSTEM_ALERT_WINDOW permission not granted"
             )
-            hide()
+            hideAll()
             return false
         }
 
-        val wm = windowManager
-        if (wm == null) {
-            logManager.log(LogSeverity.ERROR, "Overlay", "WindowManager system service returned null")
+        val wm = windowManager ?: run {
+            logManager.log(LogSeverity.ERROR, "Overlay", "WindowManager service unavailable")
             return false
         }
 
-        if (rootView != null) {
-            if (rootView?.isAttachedToWindow == true) {
+        // Prevent duplicate addView() calls when already attached
+        if (bubbleView != null) {
+            if (bubbleView?.isAttachedToWindow == true) {
                 update(snapshot)
                 return true
             } else {
-                hide()
+                removeBubbleOnly()
             }
         }
 
+        val bounds = safeBounds()
+        val bubbleSizePx = dp(BUBBLE_SIZE_DP)
+        val marginPx = dp(EDGE_MARGIN_DP)
+        val rawX = if (savedBubbleX >= 0) savedBubbleX else (bounds.right - bubbleSizePx - marginPx)
+        val rawY = if (savedBubbleY >= 0) savedBubbleY else (bounds.top + (bounds.height / 3))
+        val (startX, startY) = clampPosition(
+            x = rawX,
+            y = rawY,
+            viewWidthPx = bubbleSizePx,
+            viewHeightPx = bubbleSizePx,
+            bounds = bounds,
+            marginPx = marginPx
+        )
+
+        val lp = createOverlayParams(
+            width = WindowManager.LayoutParams.WRAP_CONTENT,
+            height = WindowManager.LayoutParams.WRAP_CONTENT,
+            extraFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = startX
+            y = startY
+        }
+
+        val wrapper = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+
+        val bubbleCircle = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(bubbleSizePx, bubbleSizePx)
+            elevation = dp(8).toFloat()
+            contentDescription = "PulseCap recording controls"
+        }
+
+        val ringBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#E6141B26"))
+            setStroke(dp(2), Color.parseColor("#AA38BDF8"))
+        }
+        bubbleCircle.background = ringBg
+
+        val iconView = OverlayIconView(context, OverlayIconKind.BRAND_BUBBLE).apply {
+            val iconSize = dp(24)
+            layoutParams = FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER)
+            isClickable = false
+            isFocusable = false
+        }
+        bubbleCircle.addView(iconView)
+
+        val dot = View(context).apply {
+            val dotSize = dp(9)
+            layoutParams = FrameLayout.LayoutParams(dotSize, dotSize, Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(4)
+                marginEnd = dp(4)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#64748B"))
+                setStroke(dp(1), Color.parseColor("#E6141B26"))
+            }
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        bubbleCircle.addView(dot)
+
+        val timerPill = TextView(context).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(5), dp(1), dp(5), dp(1))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#CC0F172A"))
+                setStroke(dp(1), Color.parseColor("#5538BDF8"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(3)
+            }
+            text = "00:00"
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+
+        wrapper.addView(bubbleCircle)
+        wrapper.addView(timerPill)
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var initialX = 0
+        var initialY = 0
+        var isDragging = false
+
+        bubbleCircle.setOnTouchListener { _, event ->
+            val currentLp = bubbleParams ?: return@setOnTouchListener false
+            val currentBounds = safeBounds()
+            val curH = wrapper.height.takeIf { it > 0 } ?: bubbleSizePx
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    bubbleSnapAnimator?.cancel()
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    initialX = currentLp.x
+                    initialY = currentLp.y
+                    isDragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!isDragging && isDragGesture(dx, dy, touchSlop)) {
+                        isDragging = true
+                        if (isExpanded) collapseMenu()
+                    }
+                    if (isDragging) {
+                        val (cx, cy) = clampPosition(
+                            x = initialX + dx.roundToInt(),
+                            y = initialY + dy.roundToInt(),
+                            viewWidthPx = bubbleSizePx,
+                            viewHeightPx = curH,
+                            bounds = currentBounds,
+                            marginPx = marginPx
+                        )
+                        currentLp.x = cx
+                        currentLp.y = cy
+                        runCatching { wm.updateViewLayout(wrapper, currentLp) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (isDragging) {
+                        isDragging = false
+                        val (targetX, targetY) = computeBubbleDockTarget(
+                            x = currentLp.x,
+                            y = currentLp.y,
+                            viewWidthPx = bubbleSizePx,
+                            viewHeightPx = curH,
+                            bounds = currentBounds,
+                            marginPx = marginPx
+                        )
+                        animateWindowPosition(
+                            view = wrapper,
+                            lp = currentLp,
+                            targetX = targetX,
+                            targetY = targetY,
+                            onNewAnimator = { anim ->
+                                bubbleSnapAnimator?.cancel()
+                                bubbleSnapAnimator = anim
+                            },
+                            onComplete = { fx, fy ->
+                                savedBubbleX = fx
+                                savedBubbleY = fy
+                                onBubblePositionChanged(fx, fy)
+                            }
+                        )
+                    } else {
+                        if (isExpanded) collapseMenu() else expandMenu()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
+                    true
+                }
+                else -> false
+            }
+        }
+
+        return try {
+            wm.addView(wrapper, lp)
+            bubbleView = wrapper
+            bubbleIconView = iconView
+            bubbleRingBg = ringBg
+            bubbleSignalDot = dot
+            bubbleTimerText = timerPill
+            bubbleParams = lp
+            update(snapshot)
+            logManager.log(
+                LogSeverity.INFO,
+                "Overlay",
+                "Floating bubble attached (x=${lp.x}, y=${lp.y}, canDraw=${Settings.canDrawOverlays(context)})"
+            )
+            true
+        } catch (e: Exception) {
+            logManager.logException("Overlay", "WindowManager.addView(bubble) failed", e)
+            removeBubbleOnly()
+            false
+        }
+    }
+
+    fun update(snapshot: RecordingSnapshot) {
+        lastSnapshot = snapshot
+        if (!Settings.canDrawOverlays(context)) {
+            if (isShowing || isWaveformWindowShowing || isExpanded) {
+                logManager.log(LogSeverity.WARN, "Overlay", "Overlay permission revoked; removing overlays")
+                hideAll()
+            }
+            return
+        }
+
+        syncFloatingWaveform(snapshot)
+
+        val view = bubbleView ?: return
+        if (!view.isAttachedToWindow) {
+            logManager.log(LogSeverity.WARN, "Overlay", "Floating bubble detached unexpectedly")
+            removeBubbleOnly()
+            return
+        }
+
+        updateBubbleVisuals(snapshot)
+        if (isExpanded) {
+            updateRadialMenuVisuals(snapshot)
+        }
+    }
+
+    fun syncFloatingWaveform(snapshot: RecordingSnapshot) {
+        lastSnapshot = snapshot
+        if (!Settings.canDrawOverlays(context)) {
+            removeWaveformOnly()
+            return
+        }
+        if (snapshot.isFloatingWaveformVisible) {
+            showWaveformWindowIfNeeded()
+            waveformCanvasView?.updateState(
+                bars = snapshot.waveformBars,
+                recordingState = snapshot.state,
+                isCaptureActive = snapshot.isCaptureActive,
+                signalState = snapshot.diagnostics.signalState
+            )
+        } else {
+            removeWaveformOnly()
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showWaveformWindowIfNeeded() {
+        val wm = windowManager ?: return
+        if (waveformWindowView != null) {
+            if (waveformWindowView?.isAttachedToWindow == true) return
+            removeWaveformOnly()
+        }
+
+        val bounds = safeBounds()
+        val marginPx = dp(EDGE_MARGIN_DP)
+        val dockThresholdPx = dp(WAVEFORM_DOCK_THRESHOLD_DP)
+        val targetWidth = (bounds.width * 0.38f).roundToInt().coerceIn(dp(124), dp(220))
+        val targetHeight = dp(60)
+
+        val defaultX = bounds.left + (bounds.width - targetWidth) / 2
+        val defaultY = bounds.top + dp(12)
+        val (startX, startY) = clampPosition(
+            x = if (savedWaveformX >= 0) savedWaveformX else defaultX,
+            y = if (savedWaveformY >= 0) savedWaveformY else defaultY,
+            viewWidthPx = targetWidth,
+            viewHeightPx = targetHeight,
+            bounds = bounds,
+            marginPx = marginPx
+        )
+
+        val lp = createOverlayParams(
+            width = targetWidth,
+            height = targetHeight,
+            extraFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = startX
+            y = startY
+        }
+
+        val container = FrameLayout(context).apply {
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            elevation = dp(6).toFloat()
+            contentDescription = "PulseCap live floating waveform (drag to move)"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.parseColor("#D8101622"))
+                setStroke(dp(1), Color.parseColor("#5538BDF8"))
+            }
+        }
+
+        val waveView = FloatingWaveformView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            isClickable = false
+            isFocusable = false
+        }
+        container.addView(waveView)
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var initialX = 0
+        var initialY = 0
+        var isDragging = false
+
+        container.setOnTouchListener { _, event ->
+            val currentLp = waveformParams ?: return@setOnTouchListener false
+            val currentBounds = safeBounds()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    waveformSnapAnimator?.cancel()
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    initialX = currentLp.x
+                    initialY = currentLp.y
+                    isDragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!isDragging && isDragGesture(dx, dy, touchSlop)) {
+                        isDragging = true
+                    }
+                    if (isDragging) {
+                        val (cx, cy) = clampPosition(
+                            x = initialX + dx.roundToInt(),
+                            y = initialY + dy.roundToInt(),
+                            viewWidthPx = targetWidth,
+                            viewHeightPx = targetHeight,
+                            bounds = currentBounds,
+                            marginPx = marginPx
+                        )
+                        currentLp.x = cx
+                        currentLp.y = cy
+                        runCatching { wm.updateViewLayout(container, currentLp) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (isDragging) {
+                        isDragging = false
+                        val (dockX, dockY) = computeWaveformDockTarget(
+                            x = currentLp.x,
+                            y = currentLp.y,
+                            viewWidthPx = targetWidth,
+                            viewHeightPx = targetHeight,
+                            bounds = currentBounds,
+                            marginPx = marginPx,
+                            dockThresholdPx = dockThresholdPx
+                        )
+                        animateWindowPosition(
+                            view = container,
+                            lp = currentLp,
+                            targetX = dockX,
+                            targetY = dockY,
+                            onNewAnimator = { anim ->
+                                waveformSnapAnimator?.cancel()
+                                waveformSnapAnimator = anim
+                            },
+                            onComplete = { fx, fy ->
+                                savedWaveformX = fx
+                                savedWaveformY = fy
+                                onWaveformPositionChanged(fx, fy)
+                            }
+                        )
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    isDragging = false
+                    true
+                }
+                else -> false
+            }
+        }
+
+        try {
+            wm.addView(container, lp)
+            waveformWindowView = container
+            waveformParams = lp
+            waveformCanvasView = waveView
+            logManager.log(
+                LogSeverity.INFO,
+                "Overlay",
+                "Compact draggable floating waveform attached (${targetWidth}x${targetHeight}px at $startX,$startY)"
+            )
+        } catch (e: Exception) {
+            logManager.logException("Overlay", "WindowManager.addView(waveform) failed", e)
+            removeWaveformOnly()
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun expandMenu() {
+        if (isExpanded) return
+        val wm = windowManager ?: return
+        val bParams = bubbleParams ?: return
+        if (!Settings.canDrawOverlays(context)) {
+            hideAll()
+            return
+        }
+
+        collapseMenu()
+
+        val bounds = safeBounds()
+        val bubbleSizePx = dp(BUBBLE_SIZE_DP)
+        val btnHitSizePx = dp(ACTION_BTN_HIT_SIZE_DP)
+        val btnVisualSizePx = dp(ACTION_BTN_VISUAL_SIZE_DP)
+        val radiusPx = dp(RADIAL_RADIUS_DP).toFloat()
+        val padPx = dp(10)
+
+        val bubbleCenterX = bParams.x + bubbleSizePx / 2f
+        val bubbleCenterY = bParams.y + bubbleSizePx / 2f
+        val isRightSide = bubbleCenterX >= (bounds.left + bounds.width / 2f)
+
+        val menuW = (radiusPx + btnHitSizePx / 2f + bubbleSizePx / 2f + padPx * 2).roundToInt()
+        val menuH = ((radiusPx + btnHitSizePx / 2f + padPx) * 2).roundToInt()
+
+        val anchorLocalX = if (isRightSide) {
+            menuW - bubbleSizePx / 2f - padPx
+        } else {
+            bubbleSizePx / 2f + padPx
+        }
+        val anchorLocalY = menuH / 2f
+
+        val (menuX, menuY) = clampPosition(
+            x = (bubbleCenterX - anchorLocalX).roundToInt(),
+            y = (bubbleCenterY - anchorLocalY).roundToInt(),
+            viewWidthPx = menuW,
+            viewHeightPx = menuH,
+            bounds = bounds,
+            marginPx = dp(4)
+        )
+
+        // Transparent outside-touch dismiss backdrop (never stops/pauses recording or capture)
+        val backdrop = View(context).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    mainHandler.post { collapseMenu() }
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        val backdropLp = createOverlayParams(
+            width = WindowManager.LayoutParams.MATCH_PARENT,
+            height = WindowManager.LayoutParams.MATCH_PARENT,
+            extraFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        )
+
+        val menuContainer = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        // Collapse anchor (lower elevation than action buttons so it can never steal button touches)
+        val anchorView = FrameLayout(context).apply {
+            layoutParams = FrameLayout.LayoutParams(bubbleSizePx, bubbleSizePx).apply {
+                leftMargin = (anchorLocalX - bubbleSizePx / 2f).roundToInt()
+                topMargin = (anchorLocalY - bubbleSizePx / 2f).roundToInt()
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#F0141B26"))
+                setStroke(dp(2), Color.parseColor("#CC38BDF8"))
+            }
+            elevation = dp(6).toFloat()
+            contentDescription = "Collapse recording controls"
+            isClickable = true
+            isFocusable = false
+            addView(
+                OverlayIconView(context, OverlayIconKind.CLOSE).apply {
+                    val s = dp(18)
+                    layoutParams = FrameLayout.LayoutParams(s, s, Gravity.CENTER)
+                    iconColor = Color.parseColor("#E2E8F0")
+                    isClickable = false
+                    isFocusable = false
+                }
+            )
+            setOnClickListener { mainHandler.post { collapseMenu() } }
+        }
+        menuContainer.addView(anchorView)
+
+        val offsets = computeRadialOffsets(isRightSide = isRightSide, radiusPx = radiusPx)
+
+        val btnStartResume = CircularActionButton(
+            context = context,
+            hitSizePx = btnHitSizePx,
+            visualSizePx = btnVisualSizePx,
+            kind = OverlayIconKind.START_RESUME,
+            contentDesc = "Start or resume recording"
+        ) {
+            val snap = AudioRecordingService.snapshot.value
+            when (snap.state) {
+                RecordingState.IDLE -> {
+                    if (snap.isCaptureActive) {
+                        // Reuse live capture session directly without opening Activity or re-prompting!
+                        logManager.log(LogSeverity.INFO, "Overlay", "Radial Start tapped (reusing active capture)")
+                        onAction(AudioRecordingService.ACTION_START)
+                    } else {
+                        logManager.log(LogSeverity.INFO, "Overlay", "Radial Start tapped (requesting consent)")
+                        val openIntent = Intent(context, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            putExtra(MainActivity.EXTRA_TRIGGER_START, true)
+                        }
+                        runCatching { context.startActivity(openIntent) }
+                            .onFailure { err ->
+                                logManager.logException("Overlay", "Failed launching MainActivity from overlay", err)
+                            }
+                    }
+                    mainHandler.post { collapseMenu() }
+                }
+                RecordingState.PAUSED -> {
+                    logManager.log(LogSeverity.INFO, "Overlay", "Radial Resume tapped")
+                    onAction(AudioRecordingService.ACTION_RESUME)
+                    mainHandler.post { collapseMenu() }
+                }
+                else -> Unit
+            }
+        }
+
+        val btnPause = CircularActionButton(
+            context = context,
+            hitSizePx = btnHitSizePx,
+            visualSizePx = btnVisualSizePx,
+            kind = OverlayIconKind.PAUSE,
+            contentDesc = "Pause recording"
+        ) {
+            if (AudioRecordingService.snapshot.value.state == RecordingState.RECORDING) {
+                logManager.log(LogSeverity.INFO, "Overlay", "Radial Pause tapped")
+                onAction(AudioRecordingService.ACTION_PAUSE)
+                mainHandler.post { collapseMenu() }
+            }
+        }
+
+        val btnStop = CircularActionButton(
+            context = context,
+            hitSizePx = btnHitSizePx,
+            visualSizePx = btnVisualSizePx,
+            kind = OverlayIconKind.STOP,
+            contentDesc = "Stop and save recording"
+        ) {
+            val state = AudioRecordingService.snapshot.value.state
+            if (state == RecordingState.RECORDING || state == RecordingState.PAUSED) {
+                logManager.log(LogSeverity.INFO, "Overlay", "Radial Stop & Save tapped")
+                onAction(AudioRecordingService.ACTION_STOP)
+                mainHandler.post { collapseMenu() }
+            }
+        }
+
+        val btnWaveform = CircularActionButton(
+            context = context,
+            hitSizePx = btnHitSizePx,
+            visualSizePx = btnVisualSizePx,
+            kind = OverlayIconKind.WAVEFORM,
+            contentDesc = "Toggle floating waveform visibility"
+        ) {
+            logManager.log(LogSeverity.INFO, "Overlay", "Radial Waveform toggle tapped")
+            onAction(AudioRecordingService.ACTION_TOGGLE_FLOATING_WAVEFORM)
+        }
+
+        val actionButtons = listOf(btnStartResume, btnPause, btnStop, btnWaveform)
+        actionButtons.forEachIndexed { idx, btn ->
+            val (ox, oy) = offsets[idx]
+            val targetX = (anchorLocalX + ox - btnHitSizePx / 2f).roundToInt()
+                .coerceIn(0, (menuW - btnHitSizePx).coerceAtLeast(0))
+            val targetY = (anchorLocalY + oy - btnHitSizePx / 2f).roundToInt()
+                .coerceIn(0, (menuH - btnHitSizePx).coerceAtLeast(0))
+            btn.layoutParams = FrameLayout.LayoutParams(btnHitSizePx, btnHitSizePx).apply {
+                leftMargin = targetX
+                topMargin = targetY
+            }
+            btn.elevation = dp(12).toFloat()
+            btn.scaleX = 0.55f
+            btn.scaleY = 0.55f
+            btn.alpha = 0f
+            menuContainer.addView(btn)
+            btn.bringToFront()
+        }
+
+        val menuLp = createOverlayParams(
+            width = menuW,
+            height = menuH,
+            extraFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = menuX
+            y = menuY
+        }
+
+        try {
+            wm.addView(backdrop, backdropLp)
+            wm.addView(menuContainer, menuLp)
+            backdropView = backdrop
+            menuView = menuContainer
+            startResumeBtn = btnStartResume
+            pauseBtn = btnPause
+            stopBtn = btnStop
+            waveformBtn = btnWaveform
+            isExpanded = true
+
+            // Hide single collapsed bubble while radial menu replaces it visually
+            bubbleView?.visibility = View.INVISIBLE
+
+            updateRadialMenuVisuals(lastSnapshot)
+
+            val overshoot = OvershootInterpolator(1.08f)
+            actionButtons.forEachIndexed { idx, btn ->
+                btn.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(if (btn.isEnabled) 1f else 0.55f)
+                    .setStartDelay(idx * 18L)
+                    .setDuration(140L)
+                    .setInterpolator(overshoot)
+                    .start()
+            }
+        } catch (e: Exception) {
+            logManager.logException("Overlay", "Failed expanding radial floating menu", e)
+            collapseMenu()
+        }
+    }
+
+    fun collapseMenu() {
+        val wm = windowManager
+        menuView?.let { mv ->
+            runCatching {
+                if (mv.isAttachedToWindow) wm?.removeViewImmediate(mv)
+            }.onFailure { err ->
+                logManager.logException("Overlay", "removeViewImmediate(menu) error", err)
+            }
+        }
+        backdropView?.let { bv ->
+            runCatching {
+                if (bv.isAttachedToWindow) wm?.removeViewImmediate(bv)
+            }.onFailure { err ->
+                logManager.logException("Overlay", "removeViewImmediate(backdrop) error", err)
+            }
+        }
+        menuView = null
+        backdropView = null
+        startResumeBtn = null
+        pauseBtn = null
+        stopBtn = null
+        waveformBtn = null
+        isExpanded = false
+        bubbleView?.visibility = View.VISIBLE
+    }
+
+    private fun updateBubbleVisuals(snapshot: RecordingSnapshot) {
+        val dotBg = bubbleSignalDot?.background as? GradientDrawable
+        when (snapshot.state) {
+            RecordingState.RECORDING -> {
+                val accent = signalAccentHex(snapshot.diagnostics.signalState)
+                bubbleRingBg?.setStroke(dp(2), Color.parseColor("#F43F5E"))
+                bubbleIconView?.iconColor = Color.parseColor("#38BDF8")
+                dotBg?.setColor(Color.parseColor(accent))
+                bubbleSignalDot?.visibility = View.VISIBLE
+                bubbleTimerText?.text = RecordingFileManager.formatDuration(snapshot.durationMs)
+                bubbleTimerText?.visibility = View.VISIBLE
+            }
+            RecordingState.PAUSED -> {
+                bubbleRingBg?.setStroke(dp(2), Color.parseColor("#F59E0B"))
+                bubbleIconView?.iconColor = Color.parseColor("#F59E0B")
+                dotBg?.setColor(Color.parseColor("#F59E0B"))
+                bubbleSignalDot?.visibility = View.VISIBLE
+                bubbleTimerText?.text = RecordingFileManager.formatDuration(snapshot.durationMs)
+                bubbleTimerText?.visibility = View.VISIBLE
+            }
+            RecordingState.STARTING, RecordingState.STOPPING -> {
+                bubbleRingBg?.setStroke(dp(2), Color.parseColor("#38BDF8"))
+                bubbleIconView?.iconColor = Color.parseColor("#38BDF8")
+                bubbleSignalDot?.visibility = View.GONE
+                bubbleTimerText?.visibility = View.GONE
+            }
+            RecordingState.IDLE -> {
+                if (snapshot.isCaptureActive) {
+                    val accent = signalAccentHex(snapshot.diagnostics.signalState)
+                    bubbleRingBg?.setStroke(dp(2), Color.parseColor("#2DD4BF"))
+                    bubbleIconView?.iconColor = Color.parseColor("#2DD4BF")
+                    dotBg?.setColor(Color.parseColor(accent))
+                    bubbleSignalDot?.visibility = View.VISIBLE
+                } else {
+                    bubbleRingBg?.setStroke(dp(2), Color.parseColor("#AA38BDF8"))
+                    bubbleIconView?.iconColor = Color.parseColor("#E2E8F0")
+                    bubbleSignalDot?.visibility = View.GONE
+                }
+                bubbleTimerText?.visibility = View.GONE
+            }
+        }
+        bubbleIconView?.invalidate()
+    }
+
+    private fun signalAccentHex(state: CaptureSignalState): String = when (state) {
+        CaptureSignalState.AUDIO_DETECTED -> "#10B981"
+        CaptureSignalState.SILENCE -> "#F59E0B"
+        CaptureSignalState.CAPTURE_ERROR -> "#F43F5E"
+        CaptureSignalState.NO_DATA -> "#F43F5E"
+    }
+
+    private fun updateRadialMenuVisuals(snapshot: RecordingSnapshot) {
+        val state = snapshot.state
+        val canStartOrResume = state == RecordingState.IDLE || state == RecordingState.PAUSED
+        val canPause = state == RecordingState.RECORDING
+        val canStop = state == RecordingState.RECORDING || state == RecordingState.PAUSED
+        val waveOn = snapshot.isFloatingWaveformVisible
+
+        startResumeBtn?.setVisualState(
+            enabled = canStartOrResume,
+            fillHex = if (state == RecordingState.PAUSED) "#F00D9488" else "#F01E293B",
+            strokeHex = if (canStartOrResume) "#38BDF8" else "#334755",
+            iconHex = if (canStartOrResume) "#F8FAFC" else "#64748B",
+            kindOverride = if (state == RecordingState.IDLE) OverlayIconKind.RECORD_DOT else OverlayIconKind.START_RESUME
+        )
+        pauseBtn?.setVisualState(
+            enabled = canPause,
+            fillHex = "#F01E293B",
+            strokeHex = if (canPause) "#F59E0B" else "#334755",
+            iconHex = if (canPause) "#FBBF24" else "#64748B"
+        )
+        stopBtn?.setVisualState(
+            enabled = canStop,
+            fillHex = if (canStop) "#F03B1822" else "#F01E293B",
+            strokeHex = if (canStop) "#F43F5E" else "#334755",
+            iconHex = if (canStop) "#FB7185" else "#64748B"
+        )
+        waveformBtn?.setVisualState(
+            enabled = true,
+            fillHex = if (waveOn) "#F00E7490" else "#F01E293B",
+            strokeHex = if (waveOn) "#2DD4BF" else "#64748B",
+            iconHex = if (waveOn) "#F0FDFA" else "#94A3B8",
+            kindOverride = if (waveOn) OverlayIconKind.WAVEFORM else OverlayIconKind.WAVEFORM_OFF
+        )
+    }
+
+    private fun animateWindowPosition(
+        view: View,
+        lp: WindowManager.LayoutParams,
+        targetX: Int,
+        targetY: Int,
+        onNewAnimator: (ValueAnimator) -> Unit,
+        onComplete: (Int, Int) -> Unit
+    ) {
+        val wm = windowManager ?: return
+        val startX = lp.x
+        val startY = lp.y
+        if (startX == targetX && startY == targetY) {
+            onComplete(targetX, targetY)
+            return
+        }
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = SNAP_ANIM_DURATION_MS
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener { va ->
+                val f = va.animatedFraction
+                lp.x = (startX + (targetX - startX) * f).roundToInt()
+                lp.y = (startY + (targetY - startY) * f).roundToInt()
+                if (view.isAttachedToWindow) {
+                    runCatching { wm.updateViewLayout(view, lp) }
+                }
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    onComplete(targetX, targetY)
+                }
+            })
+        }
+        onNewAnimator(animator)
+        animator.start()
+    }
+
+    fun hideBubbleAndMenu() {
+        bubbleSnapAnimator?.cancel()
+        bubbleSnapAnimator = null
+        collapseMenu()
+        removeBubbleOnly()
+    }
+
+    fun hideAll() {
+        bubbleSnapAnimator?.cancel()
+        bubbleSnapAnimator = null
+        waveformSnapAnimator?.cancel()
+        waveformSnapAnimator = null
+        collapseMenu()
+        removeBubbleOnly()
+        removeWaveformOnly()
+    }
+
+    fun hide() = hideAll()
+
+    private fun removeBubbleOnly() {
+        bubbleSnapAnimator?.cancel()
+        bubbleSnapAnimator = null
+        bubbleView?.let { v ->
+            runCatching {
+                if (v.isAttachedToWindow) windowManager?.removeViewImmediate(v)
+            }.onFailure { err ->
+                logManager.logException("Overlay", "removeViewImmediate(bubble) error", err)
+            }
+        }
+        bubbleView = null
+        bubbleIconView = null
+        bubbleRingBg = null
+        bubbleSignalDot = null
+        bubbleTimerText = null
+        bubbleParams = null
+    }
+
+    private fun removeWaveformOnly() {
+        waveformSnapAnimator?.cancel()
+        waveformSnapAnimator = null
+        waveformWindowView?.let { v ->
+            runCatching {
+                if (v.isAttachedToWindow) windowManager?.removeViewImmediate(v)
+            }.onFailure { err ->
+                logManager.logException("Overlay", "removeViewImmediate(waveform) error", err)
+            }
+        }
+        waveformWindowView = null
+        waveformParams = null
+        waveformCanvasView = null
+    }
+
+    private fun createOverlayParams(
+        width: Int,
+        height: Int,
+        extraFlags: Int
+    ): WindowManager.LayoutParams {
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
-
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+        return WindowManager.LayoutParams(
+            width,
+            height,
             layoutType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            extraFlags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(16)
-            y = dp(120)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+    }
 
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(7), dp(8), dp(7))
-            elevation = dp(10).toFloat()
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(24).toFloat()
-                setColor(Color.parseColor("#EB1A202C"))
-                setStroke(dp(1), Color.parseColor("#6638BDF8"))
-            }
-        }
-
-        val dot = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
-                marginEnd = dp(7)
-            }
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#64748B"))
-            }
-        }
-
-        val metaColumn = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, dp(8), 0)
-        }
-
-        val timer = TextView(context).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Typeface.MONOSPACE
-            text = "00:00"
-        }
-
-        val statusLabel = TextView(context).apply {
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
-            typeface = Typeface.MONOSPACE
-            text = "IDLE"
-        }
-
-        metaColumn.addView(timer)
-        metaColumn.addView(statusLabel)
-
-        val primaryBtn = createActionChip("Start", "#38BDF8") {
-            when (AudioRecordingService.snapshot.value.state) {
-                RecordingState.RECORDING -> onAction(AudioRecordingService.ACTION_PAUSE)
-                RecordingState.PAUSED -> onAction(AudioRecordingService.ACTION_RESUME)
-                RecordingState.IDLE -> {
-                    val openIntent = Intent(context, MainActivity::class.java).apply {
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        putExtra(MainActivity.EXTRA_TRIGGER_START, true)
-                    }
-                    runCatching { context.startActivity(openIntent) }
-                        .onFailure { err -> logManager.logException("Overlay", "Failed launching MainActivity from overlay", err) }
-                }
-                else -> Unit
-            }
-        }
-
-        val stopBtn = createActionChip("Stop", "#F43F5E") {
-            onAction(AudioRecordingService.ACTION_STOP)
-        }.apply {
-            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                marginStart = dp(5)
-            }
-        }
-
-        val closeBtn = createActionChip("✕", "#64748B") {
-            onCloseRequested()
-        }.apply {
-            minWidth = dp(34)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply {
-                marginStart = dp(5)
-            }
-            contentDescription = "Close floating overlay"
-        }
-
-        container.addView(dot)
-        container.addView(metaColumn)
-        container.addView(primaryBtn)
-        container.addView(stopBtn)
-        container.addView(closeBtn)
-
-        // Smooth drag handling clamped to visible display bounds
-        var initialX = 0
-        var initialY = 0
-        var downX = 0f
-        var downY = 0f
-        var dragged = false
-
-        container.setOnTouchListener { view, event ->
-            val currentLp = params ?: return@setOnTouchListener false
+    private fun safeBounds(): SafeBounds {
+        val wm = windowManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val metrics = wm.currentWindowMetrics
+            val rect = metrics.bounds
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
+            SafeBounds(
+                left = insets.left,
+                top = insets.top,
+                right = (rect.width() - insets.right).coerceAtLeast(insets.left + 1),
+                bottom = (rect.height() - insets.bottom).coerceAtLeast(insets.top + 1)
+            )
+        } else {
             val dm = context.resources.displayMetrics
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = currentLp.x
-                    initialY = currentLp.y
-                    downX = event.rawX
-                    downY = event.rawY
-                    dragged = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - downX).toInt()
-                    val dy = (event.rawY - downY).toInt()
-                    if (abs(dx) > 6 || abs(dy) > 6) {
-                        dragged = true
-                        val maxX = (dm.widthPixels - view.width).coerceAtLeast(0)
-                        val maxY = (dm.heightPixels - view.height).coerceAtLeast(0)
-                        currentLp.x = (initialX + dx).coerceIn(0, maxX)
-                        currentLp.y = (initialY + dy).coerceIn(0, maxY)
-                        runCatching { wm.updateViewLayout(container, currentLp) }
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> dragged
-                else -> false
-            }
-        }
-
-        return try {
-            wm.addView(container, lp)
-            rootView = container
-            params = lp
-            statusDot = dot
-            stateText = statusLabel
-            timerText = timer
-            primaryActionBtn = primaryBtn
-            stopActionBtn = stopBtn
-            update(snapshot)
-            logManager.log(
-                LogSeverity.INFO,
-                "Overlay",
-                "Overlay attached (type=$layoutType, x=${lp.x}, y=${lp.y}, canDraw=${Settings.canDrawOverlays(context)})"
+            SafeBounds(
+                left = 0,
+                top = dp(TOP_SAFE_INSET_DP),
+                right = dm.widthPixels,
+                bottom = (dm.heightPixels - dp(24)).coerceAtLeast(dp(TOP_SAFE_INSET_DP) + 1)
             )
-            true
-        } catch (e: Exception) {
-            logManager.logException("Overlay", "WindowManager.addView failed", e)
-            hide()
-            false
-        }
-    }
-
-    fun update(snapshot: RecordingSnapshot) {
-        val view = rootView ?: return
-        if (!Settings.canDrawOverlays(context)) {
-            logManager.log(LogSeverity.WARN, "Overlay", "Overlay permission revoked; detaching floating pill")
-            hide()
-            return
-        }
-        if (!view.isAttachedToWindow) {
-            logManager.log(LogSeverity.WARN, "Overlay", "Overlay detached unexpectedly by system")
-            rootView = null
-            return
-        }
-
-        timerText?.text = RecordingFileManager.formatDuration(snapshot.durationMs)
-        val dotBg = statusDot?.background as? GradientDrawable
-
-        when (snapshot.state) {
-            RecordingState.RECORDING -> {
-                val (dotHex, label) = when (snapshot.diagnostics.signalState) {
-                    CaptureSignalState.AUDIO_DETECTED -> "#10B981" to "AUDIO"
-                    CaptureSignalState.SILENCE -> "#F59E0B" to "SILENCE"
-                    CaptureSignalState.CAPTURE_ERROR -> "#F43F5E" to "ERROR"
-                    CaptureSignalState.NO_DATA -> "#F43F5E" to "NO DATA"
-                }
-                dotBg?.setColor(Color.parseColor(dotHex))
-                stateText?.text = label
-                stateText?.setTextColor(Color.parseColor(dotHex))
-                primaryActionBtn?.text = "Pause"
-                primaryActionBtn?.visibility = View.VISIBLE
-                stopActionBtn?.visibility = View.VISIBLE
-            }
-            RecordingState.PAUSED -> {
-                dotBg?.setColor(Color.parseColor("#F59E0B"))
-                stateText?.text = "PAUSED"
-                stateText?.setTextColor(Color.parseColor("#F59E0B"))
-                primaryActionBtn?.text = "Resume"
-                primaryActionBtn?.visibility = View.VISIBLE
-                stopActionBtn?.visibility = View.VISIBLE
-            }
-            RecordingState.STARTING -> {
-                dotBg?.setColor(Color.parseColor("#38BDF8"))
-                stateText?.text = "START..."
-                stateText?.setTextColor(Color.parseColor("#38BDF8"))
-                primaryActionBtn?.visibility = View.GONE
-                stopActionBtn?.visibility = View.GONE
-            }
-            RecordingState.STOPPING -> {
-                dotBg?.setColor(Color.parseColor("#38BDF8"))
-                stateText?.text = "SAVING"
-                stateText?.setTextColor(Color.parseColor("#38BDF8"))
-                primaryActionBtn?.visibility = View.GONE
-                stopActionBtn?.visibility = View.GONE
-            }
-            RecordingState.IDLE -> {
-                dotBg?.setColor(Color.parseColor("#64748B"))
-                stateText?.text = "READY"
-                stateText?.setTextColor(Color.parseColor("#94A3B8"))
-                primaryActionBtn?.text = "Start"
-                primaryActionBtn?.visibility = View.VISIBLE
-                stopActionBtn?.visibility = View.GONE
-            }
-        }
-    }
-
-    fun hide() {
-        val view = rootView ?: return
-        runCatching {
-            if (view.isAttachedToWindow) {
-                windowManager?.removeViewImmediate(view)
-            }
-        }.onFailure { err ->
-            logManager.logException("Overlay", "removeViewImmediate error", err)
-        }
-        rootView = null
-        statusDot = null
-        stateText = null
-        timerText = null
-        primaryActionBtn = null
-        stopActionBtn = null
-        params = null
-        logManager.log(LogSeverity.DEBUG, "Overlay", "Floating overlay removed cleanly")
-    }
-
-    private fun createActionChip(label: String, strokeHex: String, onClick: () -> Unit): TextView {
-        return TextView(context).apply {
-            text = label
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            minWidth = dp(44)
-            minHeight = dp(34)
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(16).toFloat()
-                setColor(Color.parseColor("#33FFFFFF"))
-                setStroke(dp(1), Color.parseColor(strokeHex))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            setOnClickListener { onClick() }
         }
     }
 
@@ -363,6 +1030,368 @@ class FloatingControlManager(
             TypedValue.COMPLEX_UNIT_DIP,
             value.toFloat(),
             context.resources.displayMetrics
-        ).toInt()
+        ).roundToInt()
+    }
+
+    data class SafeBounds(
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int
+    ) {
+        val width: Int get() = (right - left).coerceAtLeast(1)
+        val height: Int get() = (bottom - top).coerceAtLeast(1)
+    }
+
+    companion object {
+        const val BUBBLE_SIZE_DP = 52
+        const val ACTION_BTN_HIT_SIZE_DP = 48
+        const val ACTION_BTN_VISUAL_SIZE_DP = 44
+        const val RADIAL_RADIUS_DP = 82
+        const val EDGE_MARGIN_DP = 8
+        const val TOP_SAFE_INSET_DP = 36
+        const val WAVEFORM_DOCK_THRESHOLD_DP = 48
+        private const val SNAP_ANIM_DURATION_MS = 190L
+
+        /** Returns 4 non-overlapping radial (dx, dy) offsets facing inward from the nearest screen edge. */
+        fun computeRadialOffsets(isRightSide: Boolean, radiusPx: Float): List<Pair<Float, Float>> {
+            val anglesDeg = if (isRightSide) {
+                listOf(-108.0, -152.0, 152.0, 108.0)
+            } else {
+                listOf(-72.0, -28.0, 28.0, 72.0)
+            }
+            return anglesDeg.map { deg ->
+                val rad = Math.toRadians(deg)
+                (cos(rad) * radiusPx).toFloat() to (sin(rad) * radiusPx).toFloat()
+            }
+        }
+
+        fun clampPosition(
+            x: Int,
+            y: Int,
+            viewWidthPx: Int,
+            viewHeightPx: Int,
+            bounds: SafeBounds,
+            marginPx: Int
+        ): Pair<Int, Int> {
+            val minX = bounds.left + marginPx
+            val minY = bounds.top + marginPx
+            val maxX = (bounds.right - viewWidthPx - marginPx).coerceAtLeast(minX)
+            val maxY = (bounds.bottom - viewHeightPx - marginPx).coerceAtLeast(minY)
+            return x.coerceIn(minX, maxX) to y.coerceIn(minY, maxY)
+        }
+
+        fun clampBubblePosition(
+            x: Int,
+            y: Int,
+            bubbleSizePx: Int,
+            screenWidthPx: Int,
+            screenHeightPx: Int,
+            marginPx: Int,
+            topInsetPx: Int
+        ): Pair<Int, Int> {
+            val maxX = (screenWidthPx - bubbleSizePx - marginPx).coerceAtLeast(marginPx)
+            val maxY = (screenHeightPx - bubbleSizePx - marginPx).coerceAtLeast(topInsetPx)
+            return x.coerceIn(marginPx, maxX) to y.coerceIn(topInsetPx, maxY)
+        }
+
+        /** Always docks the bubble smoothly to the nearest left/right edge within safe bounds. */
+        fun computeBubbleDockTarget(
+            x: Int,
+            y: Int,
+            viewWidthPx: Int,
+            viewHeightPx: Int,
+            bounds: SafeBounds,
+            marginPx: Int
+        ): Pair<Int, Int> {
+            val centerX = x + viewWidthPx / 2
+            val screenCenterX = bounds.left + bounds.width / 2
+            val snappedX = if (centerX < screenCenterX) {
+                bounds.left + marginPx
+            } else {
+                bounds.right - viewWidthPx - marginPx
+            }
+            return clampPosition(snappedX, y, viewWidthPx, viewHeightPx, bounds, marginPx)
+        }
+
+        /**
+         * Docks the floating waveform smoothly to any nearby edge (left, right, top, or bottom)
+         * when released within dockThresholdPx; leaves it cleanly positioned inside safe bounds otherwise.
+         */
+        fun computeWaveformDockTarget(
+            x: Int,
+            y: Int,
+            viewWidthPx: Int,
+            viewHeightPx: Int,
+            bounds: SafeBounds,
+            marginPx: Int,
+            dockThresholdPx: Int
+        ): Pair<Int, Int> {
+            val (clampedX, clampedY) = clampPosition(x, y, viewWidthPx, viewHeightPx, bounds, marginPx)
+            val minX = bounds.left + marginPx
+            val maxX = (bounds.right - viewWidthPx - marginPx).coerceAtLeast(minX)
+            val minY = bounds.top + marginPx
+            val maxY = (bounds.bottom - viewHeightPx - marginPx).coerceAtLeast(minY)
+
+            val dockedX = when {
+                clampedX - minX <= dockThresholdPx -> minX
+                maxX - clampedX <= dockThresholdPx -> maxX
+                else -> clampedX
+            }
+            val dockedY = when {
+                clampedY - minY <= dockThresholdPx -> minY
+                maxY - clampedY <= dockThresholdPx -> maxY
+                else -> clampedY
+            }
+            return dockedX to dockedY
+        }
+
+        fun isDragGesture(dx: Float, dy: Float, touchSlop: Int): Boolean {
+            return hypot(abs(dx).toDouble(), abs(dy).toDouble()) > touchSlop.toDouble()
+        }
+    }
+}
+
+private enum class OverlayIconKind {
+    BRAND_BUBBLE,
+    RECORD_DOT,
+    START_RESUME,
+    PAUSE,
+    STOP,
+    WAVEFORM,
+    WAVEFORM_OFF,
+    CLOSE
+}
+
+private class CircularActionButton(
+    context: Context,
+    hitSizePx: Int,
+    visualSizePx: Int,
+    kind: OverlayIconKind,
+    contentDesc: String,
+    private val onTap: () -> Unit
+) : FrameLayout(context) {
+
+    private val bg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private val circleVisual = FrameLayout(context)
+    private val iconView = OverlayIconView(context, kind)
+
+    init {
+        isClickable = true
+        isFocusable = false
+        contentDescription = contentDesc
+
+        circleVisual.apply {
+            layoutParams = LayoutParams(visualSizePx, visualSizePx, Gravity.CENTER)
+            background = bg
+            elevation = (visualSizePx * 0.22f)
+            isClickable = false
+            isFocusable = false
+        }
+
+        val iconSize = (visualSizePx * 0.48f).roundToInt()
+        iconView.isClickable = false
+        iconView.isFocusable = false
+        circleVisual.addView(iconView, LayoutParams(iconSize, iconSize, Gravity.CENTER))
+        addView(circleVisual)
+
+        setOnClickListener {
+            if (isEnabled) {
+                onTap()
+            }
+        }
+    }
+
+    fun setVisualState(
+        enabled: Boolean,
+        fillHex: String,
+        strokeHex: String,
+        iconHex: String,
+        kindOverride: OverlayIconKind? = null
+    ) {
+        isEnabled = enabled
+        isClickable = enabled
+        alpha = if (enabled) 1f else 0.55f
+        bg.setColor(Color.parseColor(fillHex))
+        val strokePx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP, 1.5f, resources.displayMetrics
+        ).roundToInt().coerceAtLeast(1)
+        bg.setStroke(strokePx, Color.parseColor(strokeHex))
+        kindOverride?.let { iconView.kind = it }
+        iconView.iconColor = Color.parseColor(iconHex)
+        iconView.invalidate()
+    }
+}
+
+private class OverlayIconView(
+    context: Context,
+    var kind: OverlayIconKind
+) : View(context) {
+
+    var iconColor: Int = Color.WHITE
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val path = Path()
+    private val rect = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val cx = w / 2f
+        val cy = h / 2f
+        paint.color = iconColor
+
+        when (kind) {
+            OverlayIconKind.BRAND_BUBBLE, OverlayIconKind.WAVEFORM, OverlayIconKind.WAVEFORM_OFF -> {
+                paint.style = Paint.Style.FILL
+                val barHeights = floatArrayOf(0.36f, 0.78f, 0.56f, 0.88f, 0.42f)
+                val count = barHeights.size
+                val barW = (w * 0.10f).coerceAtLeast(2f)
+                val gap = (w - barW * count) / (count + 1)
+                for (i in 0 until count) {
+                    val bh = h * barHeights[i]
+                    val left = gap + i * (barW + gap)
+                    val top = cy - bh / 2f
+                    rect.set(left, top, left + barW, top + bh)
+                    canvas.drawRoundRect(rect, barW / 2f, barW / 2f, paint)
+                }
+                if (kind == OverlayIconKind.WAVEFORM_OFF) {
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = (w * 0.09f).coerceAtLeast(2f)
+                    canvas.drawLine(w * 0.14f, h * 0.84f, w * 0.86f, h * 0.16f, paint)
+                }
+            }
+            OverlayIconKind.RECORD_DOT -> {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = (w * 0.09f).coerceAtLeast(2f)
+                canvas.drawCircle(cx, cy, minOf(w, h) * 0.36f, paint)
+                paint.style = Paint.Style.FILL
+                paint.color = Color.parseColor("#F43F5E")
+                canvas.drawCircle(cx, cy, minOf(w, h) * 0.21f, paint)
+            }
+            OverlayIconKind.START_RESUME -> {
+                paint.style = Paint.Style.FILL
+                path.reset()
+                path.moveTo(w * 0.30f, h * 0.20f)
+                path.lineTo(w * 0.80f, cy)
+                path.lineTo(w * 0.30f, h * 0.80f)
+                path.close()
+                canvas.drawPath(path, paint)
+            }
+            OverlayIconKind.PAUSE -> {
+                paint.style = Paint.Style.FILL
+                val bw = w * 0.20f
+                val bh = h * 0.62f
+                val top = cy - bh / 2f
+                rect.set(w * 0.23f, top, w * 0.23f + bw, top + bh)
+                canvas.drawRoundRect(rect, bw / 3f, bw / 3f, paint)
+                rect.set(w * 0.57f, top, w * 0.57f + bw, top + bh)
+                canvas.drawRoundRect(rect, bw / 3f, bw / 3f, paint)
+            }
+            OverlayIconKind.STOP -> {
+                paint.style = Paint.Style.FILL
+                val s = minOf(w, h) * 0.54f
+                val r = s * 0.18f
+                rect.set(cx - s / 2f, cy - s / 2f, cx + s / 2f, cy + s / 2f)
+                canvas.drawRoundRect(rect, r, r, paint)
+            }
+            OverlayIconKind.CLOSE -> {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = (w * 0.11f).coerceAtLeast(2f)
+                canvas.drawLine(w * 0.24f, h * 0.24f, w * 0.76f, h * 0.76f, paint)
+                canvas.drawLine(w * 0.76f, h * 0.24f, w * 0.24f, h * 0.76f, paint)
+            }
+        }
+    }
+}
+
+/**
+ * Compact centered time-domain vertical bar waveform rendered directly inside the draggable
+ * floating overlay window. Reflects real PCM waveformBars whenever capture is active
+ * (both live preview and active recording/pause).
+ */
+private class FloatingWaveformView(context: Context) : View(context) {
+    private var bars: List<Float> = emptyList()
+    private var recordingState: RecordingState = RecordingState.IDLE
+    private var isCaptureActive: Boolean = false
+    private var signalState: CaptureSignalState = CaptureSignalState.NO_DATA
+
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val centerLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val rect = RectF()
+    private var activeShaderHeight: Float = -1f
+    private var activeGradient: LinearGradient? = null
+
+    fun updateState(
+        bars: List<Float>,
+        recordingState: RecordingState,
+        isCaptureActive: Boolean,
+        signalState: CaptureSignalState
+    ) {
+        this.bars = bars
+        this.recordingState = recordingState
+        this.isCaptureActive = isCaptureActive
+        this.signalState = signalState
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val cy = h / 2f
+
+        val isAudio = isCaptureActive && signalState == CaptureSignalState.AUDIO_DETECTED
+        val lineColor = when {
+            !isCaptureActive -> Color.parseColor("#5564748B")
+            signalState == CaptureSignalState.AUDIO_DETECTED -> Color.parseColor("#552DD4BF")
+            signalState == CaptureSignalState.SILENCE -> Color.parseColor("#88F59E0B")
+            else -> Color.parseColor("#88F43F5E")
+        }
+
+        centerLinePaint.color = lineColor
+        centerLinePaint.strokeWidth = 2f
+        canvas.drawLine(0f, cy, w, cy, centerLinePaint)
+
+        if (!isAudio || bars.isEmpty()) return
+
+        if (activeShaderHeight != h || activeGradient == null) {
+            activeShaderHeight = h
+            activeGradient = LinearGradient(
+                0f, 0f, 0f, h,
+                intArrayOf(
+                    Color.parseColor("#2DD4BF"),
+                    Color.parseColor("#38BDF8"),
+                    Color.parseColor("#2DD4BF")
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        barPaint.shader = activeGradient
+
+        val count = bars.size
+        val gap = (w * 0.015f).coerceAtLeast(2f)
+        val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(2f)
+        val minBarH = 3f
+        val maxBarH = h * 0.88f
+
+        for (i in 0 until count) {
+            val amp = bars[i].coerceIn(0f, 1f)
+            if (amp <= 0.008f) continue
+            val bh = (amp * maxBarH).coerceAtLeast(minBarH)
+            val left = i * (barW + gap)
+            val top = cy - bh / 2f
+            rect.set(left, top, left + barW, top + bh)
+            canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
+        }
     }
 }

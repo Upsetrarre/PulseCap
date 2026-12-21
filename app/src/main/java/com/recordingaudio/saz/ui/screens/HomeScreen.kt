@@ -77,7 +77,8 @@ import com.recordingaudio.saz.model.RecordingState
 import com.recordingaudio.saz.model.UserSettings
 import com.recordingaudio.saz.storage.RecordingFileManager
 import com.recordingaudio.saz.ui.components.DiagnosticsPanel
-import com.recordingaudio.saz.ui.components.SpectrumVisualizer
+import com.recordingaudio.saz.ui.components.MainWaveformDefaults
+import com.recordingaudio.saz.ui.components.MainWaveformVisualizer
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
 import com.recordingaudio.saz.ui.theme.SignalAmber
 import com.recordingaudio.saz.ui.theme.SignalCoral
@@ -110,6 +111,9 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenQualityDialog: () -> Unit,
+    onToggleFloatingWaveform: () -> Unit,
+    onEnableCapturePreview: () -> Unit = {},
+    onStopCapturePreview: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scaling = LocalAppScaling.current
@@ -264,7 +268,10 @@ fun HomeScreen(
                     onPause = onPause,
                     onResume = onResume,
                     onStop = onStop,
-                    onOpenQualityDialog = onOpenQualityDialog
+                    onOpenQualityDialog = onOpenQualityDialog,
+                    onToggleFloatingWaveform = onToggleFloatingWaveform,
+                    onEnableCapturePreview = onEnableCapturePreview,
+                    onStopCapturePreview = onStopCapturePreview
                 )
             }
 
@@ -272,7 +279,7 @@ fun HomeScreen(
             item(key = "diagnostics_panel") {
                 DiagnosticsPanel(
                     diagnostics = snapshot.diagnostics,
-                    initiallyExpanded = snapshot.state != RecordingState.IDLE || snapshot.diagnostics.lastError != null
+                    initiallyExpanded = snapshot.state != RecordingState.IDLE || snapshot.isCaptureActive || snapshot.diagnostics.lastError != null
                 )
             }
 
@@ -455,17 +462,20 @@ private fun CaptureConsoleCard(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onStop: () -> Unit,
-    onOpenQualityDialog: () -> Unit
+    onOpenQualityDialog: () -> Unit,
+    onToggleFloatingWaveform: () -> Unit,
+    onEnableCapturePreview: () -> Unit,
+    onStopCapturePreview: () -> Unit
 ) {
     val activePreset = if (snapshot.state == RecordingState.IDLE) selectedPreset else snapshot.activePreset
     val statusColor = when (snapshot.state) {
         RecordingState.RECORDING -> SignalCoral
         RecordingState.PAUSED -> SignalAmber
         RecordingState.STARTING, RecordingState.STOPPING -> StudioCyan
-        RecordingState.IDLE -> StatusEmerald
+        RecordingState.IDLE -> if (snapshot.isCaptureActive) Color(0xFF2DD4BF) else StatusEmerald
     }
     val statusLabel = when (snapshot.state) {
-        RecordingState.IDLE -> "READY"
+        RecordingState.IDLE -> if (snapshot.isCaptureActive) "LIVE PREVIEW" else "READY"
         RecordingState.STARTING -> "STARTING"
         RecordingState.RECORDING -> "RECORDING"
         RecordingState.PAUSED -> "PAUSED"
@@ -564,17 +574,53 @@ private fun CaptureConsoleCard(
                 )
             }
 
-            // Real-time FFT Spectrum Visualizer (shared PCM pipeline)
-            SpectrumVisualizer(
-                bars = snapshot.spectrumBars,
+            // Full-width Studio Time-Domain PCM Waveform (shares PCM pipeline with floating overlay)
+            MainWaveformVisualizer(
+                bars = snapshot.waveformBars,
                 recordingState = snapshot.state,
+                isCaptureActive = snapshot.isCaptureActive,
                 diagnostics = snapshot.diagnostics,
                 lowPerformanceMode = lowPerformanceVisualizer,
-                height = (96f * uiScale).dp
+                isFloatingWaveformVisible = snapshot.isFloatingWaveformVisible,
+                onToggleFloatingWaveform = onToggleFloatingWaveform,
+                height = (MainWaveformDefaults.DEFAULT_HEIGHT.value * uiScale).dp.coerceAtLeast(MainWaveformDefaults.MIN_HEIGHT)
             )
 
-            // Honest signal state warning when recording produces NO_DATA, SILENCE, or CAPTURE_ERROR
-            if (snapshot.state == RecordingState.RECORDING &&
+            // Subtle live capture preview session control when IDLE
+            if (snapshot.state == RecordingState.IDLE) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (snapshot.isCaptureActive) {
+                            "Capture session active • Start reuses it without prompting"
+                        } else {
+                            "Enable live preview to monitor internal audio before recording"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = if (snapshot.isCaptureActive) onStopCapturePreview else onEnableCapturePreview,
+                        modifier = Modifier.testTag(
+                            if (snapshot.isCaptureActive) "stop_preview_button" else "enable_preview_button"
+                        )
+                    ) {
+                        Text(
+                            text = if (snapshot.isCaptureActive) "Stop Preview" else "Enable Preview",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (snapshot.isCaptureActive) SignalAmber else StudioCyan
+                        )
+                    }
+                }
+            }
+
+            // Honest signal state warning when capture is active and produces NO_DATA, SILENCE, or CAPTURE_ERROR
+            if ((snapshot.state == RecordingState.RECORDING || snapshot.isCaptureActive) &&
+                snapshot.state != RecordingState.PAUSED &&
                 (snapshot.isSilentWarning ||
                     snapshot.diagnostics.signalState == CaptureSignalState.NO_DATA ||
                     snapshot.diagnostics.signalState == CaptureSignalState.CAPTURE_ERROR)

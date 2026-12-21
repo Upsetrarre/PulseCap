@@ -176,6 +176,11 @@ data class UserSettings(
     val fontScale: Float = 1.0f,
     val uiElementScale: Float = 1.0f,
     val floatingControlsEnabled: Boolean = false,
+    val floatingWaveformVisible: Boolean = false,
+    val bubblePosX: Int = -1,
+    val bubblePosY: Int = -1,
+    val waveformPosX: Int = -1,
+    val waveformPosY: Int = -1,
     val lowPerformanceVisualizer: Boolean = false
 )
 
@@ -212,14 +217,24 @@ data class RecordingSnapshot(
     val activeEncoderBackend: String = "",
     val currentFileName: String? = null,
     val amplitude: Float = 0f,
+    val waveformBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
     val spectrumBars: List<Float> = List(SPECTRUM_BAR_COUNT) { 0f },
     val isSilentWarning: Boolean = false,
     val lastError: String? = null,
     val lastSavedRecordingName: String? = null,
     val isOverlayVisible: Boolean = false,
+    val isFloatingWaveformVisible: Boolean = false,
+    val isCaptureActive: Boolean = false,
     val diagnostics: CaptureDiagnostics = CaptureDiagnostics()
 ) {
+    val isRecordingActive: Boolean
+        get() = state == RecordingState.RECORDING
+
+    val isRecordingPaused: Boolean
+        get() = state == RecordingState.PAUSED
+
     companion object {
+        const val WAVEFORM_BAR_COUNT = 28
         const val SPECTRUM_BAR_COUNT = 32
     }
 }

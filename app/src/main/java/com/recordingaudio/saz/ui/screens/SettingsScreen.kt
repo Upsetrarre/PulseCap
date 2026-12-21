@@ -82,6 +82,7 @@ fun SettingsScreen(
     onSelectScalePreset: (ScalePreset) -> Unit,
     onCustomScaleChange: (appIcon: Float, audioIcon: Float, font: Float, ui: Float) -> Unit,
     onToggleFloatingControls: (Boolean) -> Unit,
+    onToggleFloatingWaveform: (Boolean) -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenLogs: () -> Unit,
@@ -348,7 +349,7 @@ fun SettingsScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Replaces the 32-band FFT spectrum with a lightweight RMS bar to lower CPU/GPU load.",
+                                    text = "Replaces the compact waveform bars with a lightweight RMS bar to lower CPU/GPU load.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -470,7 +471,7 @@ fun SettingsScreen(
                                     )
                                     Text(
                                         text = if (isOverlayPermissionGranted) {
-                                            "Draggable overlay with Start/Pause/Resume, Stop, Close, and live capture state."
+                                            "Compact draggable bubble that expands into Start/Resume, Pause, Stop, and Waveform controls."
                                         } else {
                                             "Requires 'Display over other apps' permission before showing overlay."
                                         },
@@ -486,7 +487,31 @@ fun SettingsScreen(
                             )
                         }
 
-                        if (!isOverlayPermissionGranted) {
+                        if (isOverlayPermissionGranted) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Floating Waveform",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Compact draggable live PCM waveform over other apps with smooth edge docking.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = settings.floatingWaveformVisible,
+                                    onCheckedChange = onToggleFloatingWaveform,
+                                    modifier = Modifier.testTag("floating_waveform_switch")
+                                )
+                            }
+                        } else {
                             OutlinedButton(
                                 onClick = onOpenOverlaySettings,
                                 shape = RoundedCornerShape(12.dp),

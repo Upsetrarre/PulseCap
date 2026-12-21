@@ -54,14 +54,15 @@ class RecordingNotificationManager(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val statusText = when (snapshot.state) {
-            RecordingState.STARTING -> "Preparing internal capture..."
-            RecordingState.RECORDING -> {
+        val statusText = when {
+            snapshot.state == RecordingState.STARTING -> "Preparing internal capture..."
+            snapshot.state == RecordingState.RECORDING -> {
                 "REC ${RecordingFileManager.formatDuration(snapshot.durationMs)} • ${snapshot.diagnostics.signalState.label}"
             }
-            RecordingState.PAUSED -> "Paused • ${RecordingFileManager.formatDuration(snapshot.durationMs)}"
-            RecordingState.STOPPING -> "Finalizing & verifying file..."
-            RecordingState.IDLE -> "Idle"
+            snapshot.state == RecordingState.PAUSED -> "Paused • ${RecordingFileManager.formatDuration(snapshot.durationMs)}"
+            snapshot.state == RecordingState.STOPPING -> "Finalizing & verifying file..."
+            snapshot.isCaptureActive -> "Live Preview • ${snapshot.diagnostics.signalState.label}"
+            else -> "Idle"
         }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -77,8 +78,8 @@ class RecordingNotificationManager(private val context: Context) {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
 
-        when (snapshot.state) {
-            RecordingState.RECORDING -> {
+        when {
+            snapshot.state == RecordingState.RECORDING -> {
                 builder.addAction(
                     android.R.drawable.ic_media_pause,
                     context.getString(R.string.action_pause),
@@ -90,7 +91,7 @@ class RecordingNotificationManager(private val context: Context) {
                     serviceActionIntent(AudioRecordingService.ACTION_STOP, REQ_STOP)
                 )
             }
-            RecordingState.PAUSED -> {
+            snapshot.state == RecordingState.PAUSED -> {
                 builder.addAction(
                     android.R.drawable.ic_media_play,
                     context.getString(R.string.action_resume),
@@ -100,6 +101,18 @@ class RecordingNotificationManager(private val context: Context) {
                     android.R.drawable.ic_menu_close_clear_cancel,
                     context.getString(R.string.action_stop),
                     serviceActionIntent(AudioRecordingService.ACTION_STOP, REQ_STOP)
+                )
+            }
+            snapshot.state == RecordingState.IDLE && snapshot.isCaptureActive -> {
+                builder.addAction(
+                    android.R.drawable.ic_media_play,
+                    "Record",
+                    serviceActionIntent(AudioRecordingService.ACTION_START, REQ_RECORD)
+                )
+                builder.addAction(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    "Stop Preview",
+                    serviceActionIntent(AudioRecordingService.ACTION_STOP_CAPTURE, REQ_STOP_PREVIEW)
                 )
             }
             else -> Unit
@@ -137,5 +150,7 @@ class RecordingNotificationManager(private val context: Context) {
         private const val REQ_PAUSE = 11
         private const val REQ_RESUME = 12
         private const val REQ_STOP = 13
+        private const val REQ_RECORD = 14
+        private const val REQ_STOP_PREVIEW = 15
     }
 }

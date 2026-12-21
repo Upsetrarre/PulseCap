@@ -61,15 +61,18 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
+    private var startTriggerToken by mutableStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        consumeStartTriggerIfPresent(intent)
 
         setContent {
             PulseCapRoot(
                 activity = this,
-                viewModel = viewModel
+                viewModel = viewModel,
+                startTriggerToken = startTriggerToken
             )
         }
     }
@@ -77,6 +80,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        consumeStartTriggerIfPresent(intent)
+    }
+
+    private fun consumeStartTriggerIfPresent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_TRIGGER_START, false) == true) {
+            intent.removeExtra(EXTRA_TRIGGER_START)
+            startTriggerToken += 1
+        }
     }
 
     companion object {
@@ -87,7 +98,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun PulseCapRoot(
     activity: ComponentActivity,
-    viewModel: MainViewModel
+    viewModel: MainViewModel,
+    startTriggerToken: Int
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val snapshot by viewModel.recordingSnapshot.collectAsStateWithLifecycle()
@@ -104,8 +116,38 @@ private fun PulseCapRoot(
     var showQualityDialog by remember { mutableStateOf(false) }
     var pendingExportRecording by remember { mutableStateOf<RecordingEntity?>(null) }
     var waitingForRecordAudioThenCapture by remember { mutableStateOf(false) }
+    var pendingStartRecordingAfterConsent by remember { mutableStateOf(false) }
 
-    // Refresh permissions, codec caps, and floating overlay whenever returning from Android Settings
+    // MediaProjection official consent launcher
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        val startRec = pendingStartRecordingAfterConsent
+        pendingStartRecordingAfterConsent = false
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            viewModel.userDeclinedProjection = false
+            viewModel.logEvent(LogSeverity.INFO, "Projection", "User granted MediaProjection consent (startRec=$startRec)")
+            viewModel.startCapturePreview(
+                resultCode = result.resultCode,
+                dataIntent = data,
+                preset = settings.audioQualityPreset,
+                startRecordingImmediately = startRec
+            )
+        } else {
+            viewModel.userDeclinedProjection = true
+            viewModel.logEvent(LogSeverity.WARN, "Projection", "User declined MediaProjection consent")
+            Toast.makeText(activity, "Capture permission declined.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun launchMediaProjectionConsent(startRecordingAfter: Boolean) {
+        pendingStartRecordingAfterConsent = startRecordingAfter
+        val mgr = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+    }
+
+    // Refresh permissions, codec caps, overlay, and prompt once for live preview if not active
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -113,10 +155,26 @@ private fun PulseCapRoot(
                 viewModel.refreshPermissions()
                 viewModel.refreshCodecCapabilities()
                 viewModel.syncOverlayIfEnabled()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    !viewModel.recordingSnapshot.value.isCaptureActive &&
+                    !viewModel.hasAttemptedAutoPreview &&
+                    !viewModel.userDeclinedProjection &&
+                    viewModel.isRecordAudioGranted()
+                ) {
+                    viewModel.hasAttemptedAutoPreview = true
+                    launchMediaProjectionConsent(startRecordingAfter = false)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Reset decline latch if the system revoked an active session so the user can reconnect cleanly
+    LaunchedEffect(snapshot.lastError) {
+        if (snapshot.lastError?.contains("Capture session ended") == true) {
+            viewModel.userDeclinedProjection = false
+        }
     }
 
     // Toast/snackbar feedback
@@ -125,25 +183,6 @@ private fun PulseCapRoot(
             snackbarHostState.showSnackbar(msg)
             viewModel.consumeToast()
         }
-    }
-
-    // MediaProjection official consent launcher
-    val mediaProjectionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val data = result.data
-        if (result.resultCode == Activity.RESULT_OK && data != null) {
-            viewModel.logEvent(LogSeverity.INFO, "Projection", "User granted MediaProjection consent")
-            viewModel.startRecording(result.resultCode, data, settings.audioQualityPreset)
-        } else {
-            viewModel.logEvent(LogSeverity.WARN, "Projection", "User declined MediaProjection consent")
-            Toast.makeText(activity, "Capture permission declined.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    fun launchMediaProjectionConsent() {
-        val mgr = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
     }
 
     // Runtime permission launchers
@@ -158,9 +197,10 @@ private fun PulseCapRoot(
         )
         if (granted && waitingForRecordAudioThenCapture) {
             waitingForRecordAudioThenCapture = false
-            launchMediaProjectionConsent()
+            launchMediaProjectionConsent(startRecordingAfter = pendingStartRecordingAfterConsent)
         } else {
             waitingForRecordAudioThenCapture = false
+            pendingStartRecordingAfterConsent = false
             if (!granted) {
                 Toast.makeText(
                     activity,
@@ -182,6 +222,27 @@ private fun PulseCapRoot(
         )
     }
 
+    fun requestEnablePreview() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            Toast.makeText(activity, "Internal AudioPlaybackCapture requires Android 10+.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (snapshot.isCaptureActive) return
+        viewModel.userDeclinedProjection = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            permissions.firstOrNull { it.id == PermissionManager.ID_NOTIFICATIONS }?.isGranted == false
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (!viewModel.isRecordAudioGranted()) {
+            pendingStartRecordingAfterConsent = false
+            waitingForRecordAudioThenCapture = true
+            recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        launchMediaProjectionConsent(startRecordingAfter = false)
+    }
+
     fun requestStartCapture() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             Toast.makeText(activity, "Internal AudioPlaybackCapture requires Android 10+.", Toast.LENGTH_LONG).show()
@@ -193,6 +254,12 @@ private fun PulseCapRoot(
             Toast.makeText(activity, presetCap.note, Toast.LENGTH_LONG).show()
             return
         }
+        // Reuse existing active capture session without requesting MediaProjection again!
+        if (snapshot.isCaptureActive) {
+            viewModel.startRecordingWithExistingSession(settings.audioQualityPreset)
+            return
+        }
+        viewModel.userDeclinedProjection = false
         // Request notification permission politely if not yet granted on Android 13+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             permissions.firstOrNull { it.id == PermissionManager.ID_NOTIFICATIONS }?.isGranted == false
@@ -200,11 +267,12 @@ private fun PulseCapRoot(
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         if (!viewModel.isRecordAudioGranted()) {
+            pendingStartRecordingAfterConsent = true
             waitingForRecordAudioThenCapture = true
             recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
-        launchMediaProjectionConsent()
+        launchMediaProjectionConsent(startRecordingAfter = true)
     }
 
     // Zero-permission Android Photo Picker for custom JPG/PNG backdrop
@@ -245,10 +313,11 @@ private fun PulseCapRoot(
         }
     }
 
-    // Trigger capture if launched from floating overlay Start button
-    LaunchedEffect(activity.intent?.getBooleanExtra(MainActivity.EXTRA_TRIGGER_START, false)) {
-        if (activity.intent?.getBooleanExtra(MainActivity.EXTRA_TRIGGER_START, false) == true) {
-            activity.intent.removeExtra(MainActivity.EXTRA_TRIGGER_START)
+    // Trigger capture if launched from floating bubble Start button (supports singleTop & cold launch)
+    var handledTriggerToken by remember { mutableStateOf(0) }
+    LaunchedEffect(startTriggerToken) {
+        if (startTriggerToken > handledTriggerToken) {
+            handledTriggerToken = startTriggerToken
             requestStartCapture()
         }
     }
@@ -305,7 +374,19 @@ private fun PulseCapRoot(
                             onDelete = { viewModel.deleteRecording(it) },
                             onOpenSettings = { viewModel.navigateTo(AppScreen.Settings) },
                             onOpenLogs = { viewModel.navigateTo(AppScreen.Logs) },
-                            onOpenQualityDialog = { showQualityDialog = true }
+                            onOpenQualityDialog = { showQualityDialog = true },
+                            onToggleFloatingWaveform = {
+                                if (!snapshot.isFloatingWaveformVisible && !viewModel.isOverlayGranted()) {
+                                    viewModel.openPermissionSettings(PermissionManager.ID_OVERLAY)
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Enable 'Display over other apps' to show the floating waveform.")
+                                    }
+                                } else {
+                                    viewModel.toggleFloatingWaveform()
+                                }
+                            },
+                            onEnableCapturePreview = { requestEnablePreview() },
+                            onStopCapturePreview = { viewModel.stopCapturePreview() }
                         )
 
                         AppScreen.Settings -> SettingsScreen(
@@ -335,6 +416,16 @@ private fun PulseCapRoot(
                                     }
                                 } else {
                                     viewModel.setFloatingControlsEnabled(enabled)
+                                }
+                            },
+                            onToggleFloatingWaveform = { visible ->
+                                if (visible && !viewModel.isOverlayGranted()) {
+                                    viewModel.openPermissionSettings(PermissionManager.ID_OVERLAY)
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Enable 'Display over other apps', then toggle on.")
+                                    }
+                                } else {
+                                    viewModel.setFloatingWaveformVisible(visible)
                                 }
                             },
                             onOpenOverlaySettings = {

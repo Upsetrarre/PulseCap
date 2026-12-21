@@ -22,11 +22,15 @@ data class PcmFrameAnalysis(
     val isSilent: Boolean,
     val signalState: CaptureSignalState,
     val dominantFrequencyHz: Float,
+    val waveformBars: FloatArray,
     val spectrumBars: FloatArray
 )
 
 /**
- * Shared real-time PCM analysis and radix-2 Cooley-Tukey FFT processor.
+ * Shared real-time PCM analysis processor supplying:
+ * - Time-domain amplitude-over-time waveform bars (for main UI & floating compact waveform)
+ * - RMS / dBFS / Peak / silence vs NO_DATA classification
+ * - Radix-2 Cooley-Tukey FFT dominant frequency metric (for diagnostics & tests)
  *
  * Strictly reflects genuine PCM input:
  * - Zero artificial/synthetic oscillation
@@ -38,7 +42,8 @@ class AudioSignalAnalyzer(
     private val channels: Int = 2,
     val barCount: Int = 32,
     val fftSize: Int = 1024,
-    private val silenceThresholdRms: Float = DEFAULT_SILENCE_THRESHOLD_RMS
+    private val silenceThresholdRms: Float = DEFAULT_SILENCE_THRESHOLD_RMS,
+    val waveformBarCount: Int = DEFAULT_WAVEFORM_BAR_COUNT
 ) {
     private val window = FloatArray(fftSize) { i ->
         // Hann window minimizes spectral leakage
@@ -48,14 +53,18 @@ class AudioSignalAnalyzer(
     private val imag = FloatArray(fftSize)
     private val magnitudes = FloatArray(fftSize / 2)
     private val smoothedBars = FloatArray(barCount) { 0f }
+    private val smoothedWaveform = FloatArray(waveformBarCount) { 0f }
+    private val rawWaveform = FloatArray(waveformBarCount) { 0f }
 
     fun reset() {
         smoothedBars.fill(0f)
+        smoothedWaveform.fill(0f)
+        rawWaveform.fill(0f)
     }
 
     /**
-     * Analyzes interleaved signed 16-bit PCM samples, updating smoothed spectrum bars
-     * using real FFT magnitudes.
+     * Analyzes interleaved signed 16-bit PCM samples, updating both time-domain
+     * waveform bars and diagnostic signal/FFT metrics.
      */
     fun analyze(
         interleavedSamples: ShortArray,
@@ -73,6 +82,7 @@ class AudioSignalAnalyzer(
                 isSilent = false,
                 signalState = CaptureSignalState.NO_DATA,
                 dominantFrequencyHz = 0f,
+                waveformBars = FloatArray(waveformBarCount) { 0f },
                 spectrumBars = FloatArray(barCount) { 0f }
             )
         }
@@ -97,7 +107,53 @@ class AudioSignalAnalyzer(
         val isSilent = allZero || rms < silenceThresholdRms
         val signalState = if (isSilent) CaptureSignalState.SILENCE else CaptureSignalState.AUDIO_DETECTED
 
-        // Downmix to mono for FFT analysis (never alters PCM passed to encoder)
+        // --- Time-domain compact waveform envelope (never alters PCM passed to encoder) ---
+        rawWaveform.fill(0f)
+        if (!allZero && !isSilent && frames > 0) {
+            for (b in 0 until waveformBarCount) {
+                val startFrame = (b * frames) / waveformBarCount
+                val endFrame = max(startFrame + 1, ((b + 1) * frames) / waveformBarCount).coerceAtMost(frames)
+                var segPeak = 0f
+                var segSumSq = 0.0
+                var segCount = 0
+                for (f in startFrame until endFrame) {
+                    var mono = 0f
+                    val baseIdx = f * ch
+                    for (c in 0 until ch) {
+                        if (baseIdx + c < sampleCount) {
+                            mono += interleavedSamples[baseIdx + c] / 32768.0f
+                        }
+                    }
+                    mono /= ch.toFloat()
+                    val a = abs(mono)
+                    if (a > segPeak) segPeak = a
+                    segSumSq += (mono * mono).toDouble()
+                    segCount++
+                }
+                val segRms = if (segCount > 0) sqrt(segSumSq / segCount).toFloat() else 0f
+                // Blend RMS and peak so transients stay crisp without harsh clipping
+                val env = (segRms * 0.65f + segPeak * 0.35f).coerceIn(0f, 1f)
+                // Gentle square-root perceptual curve keeps quiet passages readable
+                rawWaveform[b] = sqrt(env).coerceIn(0f, 1f)
+            }
+        }
+
+        val outWaveform = FloatArray(waveformBarCount)
+        for (b in 0 until waveformBarCount) {
+            val target = rawWaveform[b]
+            val prev = smoothedWaveform[b]
+            val next = if (!interpolate) {
+                target
+            } else if (target >= prev) {
+                prev + (target - prev) * WAVEFORM_ATTACK
+            } else {
+                prev + (target - prev) * WAVEFORM_DECAY
+            }
+            smoothedWaveform[b] = if (next < 0.004f) 0f else next
+            outWaveform[b] = smoothedWaveform[b]
+        }
+
+        // --- Diagnostic FFT analysis (never alters PCM passed to encoder) ---
         real.fill(0f)
         imag.fill(0f)
         val fftFrames = min(frames, fftSize)
@@ -187,16 +243,20 @@ class AudioSignalAnalyzer(
             isSilent = isSilent,
             signalState = signalState,
             dominantFrequencyHz = dominantHz,
+            waveformBars = outWaveform,
             spectrumBars = outBars
         )
     }
 
     companion object {
+        const val DEFAULT_WAVEFORM_BAR_COUNT = 28
         const val DEFAULT_SILENCE_THRESHOLD_RMS = 0.0005f // ~ -66 dBFS
         const val MIN_DB = -96f
         const val SPECTRUM_FLOOR_DB = -72f
         private const val ATTACK_FACTOR = 0.65f
         private const val DECAY_FACTOR = 0.25f
+        private const val WAVEFORM_ATTACK = 0.72f
+        private const val WAVEFORM_DECAY = 0.30f
 
         /**
          * Parses little-endian 16-bit signed PCM bytes into ShortArray samples.

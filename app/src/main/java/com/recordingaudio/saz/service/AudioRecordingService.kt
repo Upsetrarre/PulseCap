@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -41,35 +40,37 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Repaired foreground recording service with shared PCM pipeline:
- * AudioRecord → PCM Buffer → (AudioStreamEncoder + AudioSignalAnalyzer + CaptureDiagnostics)
+ * Foreground audio capture & recording service with decoupled lifecycles:
  *
- * Key engineering fixes:
- * 1. Promotes synchronously to foreground in onStartCommand() for ACTION_START
- *    (fixes Android 12–16 ForegroundServiceDidNotStartInTimeException).
- * 2. Uses READ_NON_BLOCKING with explicit NO_DATA timeout detection.
- * 3. Strictly separates NO_DATA, SILENCE, AUDIO_DETECTED, and CAPTURE_ERROR.
- * 4. Tracks encoder inputBytes and outputBytes separately and refuses empty commits.
- * 5. Synchronizes UI StateFlow, persistent notification, and floating overlay cleanly.
- * 6. Zero silent microphone fallback and full local stack-trace logging.
+ *   CAPTURE_ACTIVE  : MediaProjection + single AudioRecord + single PCM loop -> AudioSignalAnalyzer
+ *   RECORDING_ACTIVE: Attaches AudioStreamEncoder to the SAME PCM stream (writes file)
+ *   RECORDING_PAUSED: Detaches encoder feeding temporarily while keeping live capture & waveform active
+ *   WAVEFORM_VISIBLE: Independently toggles the compact draggable floating waveform overlay
+ *
+ * Stopping or pausing a recording NEVER kills the active capture session, so waveforms stay
+ * live and subsequent recordings reuse the existing authorized MediaProjection without re-prompting.
  */
 class AudioRecordingService : Service() {
 
     private val app by lazy { application as PulseCapApplication }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val transitionMutex = Mutex()
+    private val encoderLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var mediaProjection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
-    private var encoder: AudioStreamEncoder? = null
-    private var tempFile: File? = null
     private var captureJob: Job? = null
     private var timerJob: Job? = null
     private var analyzer: AudioSignalAnalyzer? = null
 
-    private val isPaused = AtomicBoolean(false)
-    private val stopRequested = AtomicBoolean(false)
+    @Volatile private var activeEncoder: AudioStreamEncoder? = null
+    private var tempFile: File? = null
+
+    private val captureStopRequested = AtomicBoolean(false)
+    private val isRecordingPaused = AtomicBoolean(false)
+    private val isRecordingFeedingEncoder = AtomicBoolean(false)
+
     private var activePreset: AudioQualityPreset = AudioQualityPreset.LOSSLESS
     private var accumulatedDurationMs: Long = 0L
     private var segmentStartMs: Long = 0L
@@ -77,7 +78,7 @@ class AudioRecordingService : Service() {
     private var waveformIntervalMs: Long = 33L
     private var lowPerfVisualizer: Boolean = false
 
-    // Live cumulative diagnostics
+    // Live cumulative capture telemetry (across the active capture session)
     @Volatile private var totalPcmSamples: Long = 0L
     @Volatile private var totalCapturedBytes: Long = 0L
     @Volatile private var zeroFilledBuffers: Long = 0L
@@ -85,7 +86,14 @@ class AudioRecordingService : Service() {
     @Volatile private var lastErrorMessage: String? = null
     @Volatile private var lastErrorTsMs: Long? = null
 
+    // Per-recording counters (reset on each Start Recording)
+    @Volatile private var recordingPcmSamples: Long = 0L
+    @Volatile private var recordingNonSilentBuffers: Long = 0L
+
     private var floatingControls: FloatingControlManager? = null
+
+    private val hasLiveCaptureSession: Boolean
+        get() = mediaProjection != null && app.captureManager.isInitialized && captureJob?.isActive == true
 
     override fun onCreate() {
         super.onCreate()
@@ -93,11 +101,26 @@ class AudioRecordingService : Service() {
             context = this,
             logManager = app.logManager,
             onAction = { action -> handleAction(action, null) },
-            onCloseRequested = {
-                serviceScope.launch { app.settingsRepository.setFloatingControlsEnabled(false) }
-                handleAction(ACTION_HIDE_OVERLAY, null)
+            onBubblePositionChanged = { x, y ->
+                serviceScope.launch { app.settingsRepository.setBubblePosition(x, y) }
+            },
+            onWaveformPositionChanged = { x, y ->
+                serviceScope.launch { app.settingsRepository.setWaveformPosition(x, y) }
             }
         )
+        serviceScope.launch {
+            val saved = app.settingsRepository.getCurrent()
+            waveformIntervalMs = saved.animationPreset.waveformIntervalMs
+            lowPerfVisualizer = saved.lowPerformanceVisualizer
+            mainHandler.post {
+                floatingControls?.restoreBubblePosition(saved.bubblePosX, saved.bubblePosY)
+                floatingControls?.restoreWaveformPosition(saved.waveformPosX, saved.waveformPosY)
+                val updated = _snapshot.updateAndGetCompat {
+                    it.copy(isFloatingWaveformVisible = saved.floatingWaveformVisible)
+                }
+                floatingControls?.syncFloatingWaveform(updated)
+            }
+        }
         app.logManager.log(LogSeverity.INFO, "Service", "AudioRecordingService created")
     }
 
@@ -105,23 +128,27 @@ class AudioRecordingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: return START_NOT_STICKY
+        val needsForegroundNow = (action == ACTION_START_CAPTURE || action == ACTION_START) &&
+            !hasLiveCaptureSession &&
+            !_snapshot.value.isCaptureActive
+
         // Critical Android 12–16 fix: promote synchronously inside onStartCommand()
-        if (action == ACTION_START && _snapshot.value.state == RecordingState.IDLE) {
+        if (needsForegroundNow) {
             val presetName = intent.getStringExtra(EXTRA_PRESET)
-            val preset = runCatching { AudioQualityPreset.valueOf(presetName.orEmpty()) }
-                .getOrDefault(AudioQualityPreset.LOSSLESS)
-            val startingSnap = RecordingSnapshot(
-                state = RecordingState.STARTING,
+            val preset = parsePreset(presetName)
+            val previewSnap = _snapshot.value.copy(
+                state = if (action == ACTION_START) RecordingState.STARTING else RecordingState.IDLE,
                 activePreset = preset,
                 activeFormatLabel = "${preset.codecLabel} · ${preset.compressionTag}",
+                isCaptureActive = false,
                 isOverlayVisible = floatingControls?.isShowing == true,
-                diagnostics = CaptureDiagnostics(
+                diagnostics = _snapshot.value.diagnostics.copy(
                     sampleRate = preset.sampleRate,
                     channelCount = preset.channels,
                     signalState = CaptureSignalState.NO_DATA
                 )
             )
-            promoteToForeground(startingSnap)
+            promoteToForeground(previewSnap)
         }
         handleAction(action, intent)
         return START_NOT_STICKY
@@ -129,37 +156,61 @@ class AudioRecordingService : Service() {
 
     private fun handleAction(action: String, intent: Intent?) {
         when (action) {
+            ACTION_START_CAPTURE -> {
+                val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                    ?: Activity.RESULT_CANCELED
+                val dataIntent = extractDataIntent(intent)
+                val startRec = intent?.getBooleanExtra(EXTRA_START_RECORDING_AFTER, false) ?: false
+                val preset = parsePreset(intent?.getStringExtra(EXTRA_PRESET))
+                startCaptureSession(resultCode, dataIntent, preset, startRecordingImmediately = startRec)
+            }
             ACTION_START -> {
                 val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                     ?: Activity.RESULT_CANCELED
-                val dataIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent?.getParcelableExtra(EXTRA_DATA_INTENT, Intent::class.java)
+                val dataIntent = extractDataIntent(intent)
+                val presetOverride = parsePresetOrNull(intent?.getStringExtra(EXTRA_PRESET))
+                if (hasLiveCaptureSession) {
+                    startEncoderOnActiveCapture(presetOverride)
                 } else {
-                    @Suppress("DEPRECATION")
-                    intent?.getParcelableExtra(EXTRA_DATA_INTENT)
+                    startCaptureSession(
+                        resultCode,
+                        dataIntent,
+                        presetOverride ?: _snapshot.value.activePreset,
+                        startRecordingImmediately = true
+                    )
                 }
-                val presetName = intent?.getStringExtra(EXTRA_PRESET)
-                val preset = runCatching { AudioQualityPreset.valueOf(presetName.orEmpty()) }
-                    .getOrDefault(AudioQualityPreset.LOSSLESS)
-                startRecordingSession(resultCode, dataIntent, preset)
             }
             ACTION_PAUSE -> pauseRecording()
             ACTION_RESUME -> resumeRecording()
-            ACTION_STOP -> stopRecordingSession(reason = "User stopped")
+            ACTION_STOP -> stopRecordingOnly(reason = "User stopped")
+            ACTION_STOP_CAPTURE -> stopCaptureAndRecording(reason = "User stopped preview")
             ACTION_SHOW_OVERLAY -> {
-                mainHandler.post {
-                    val shown = floatingControls?.show(_snapshot.value) == true
-                    _snapshot.update { it.copy(isOverlayVisible = shown) }
+                serviceScope.launch {
+                    val saved = app.settingsRepository.getCurrent()
+                    mainHandler.post {
+                        floatingControls?.restoreBubblePosition(saved.bubblePosX, saved.bubblePosY)
+                        floatingControls?.restoreWaveformPosition(saved.waveformPosX, saved.waveformPosY)
+                        val updated = _snapshot.updateAndGetCompat {
+                            it.copy(isFloatingWaveformVisible = saved.floatingWaveformVisible)
+                        }
+                        val shown = floatingControls?.show(updated) == true
+                        _snapshot.update { it.copy(isOverlayVisible = shown) }
+                    }
                 }
             }
             ACTION_HIDE_OVERLAY -> {
                 mainHandler.post {
-                    floatingControls?.hide()
+                    floatingControls?.hideBubbleAndMenu()
                     _snapshot.update { it.copy(isOverlayVisible = false) }
-                    if (_snapshot.value.state == RecordingState.IDLE) {
-                        stopSelf()
-                    }
+                    stopSelfIfCompletelyIdle()
                 }
+            }
+            ACTION_TOGGLE_FLOATING_WAVEFORM -> {
+                setFloatingWaveformVisible(!_snapshot.value.isFloatingWaveformVisible)
+            }
+            ACTION_SET_FLOATING_WAVEFORM -> {
+                val visible = intent?.getBooleanExtra(EXTRA_WAVEFORM_VISIBLE, false) ?: false
+                setFloatingWaveformVisible(visible)
             }
             ACTION_UPDATE_PREFERENCES -> {
                 waveformIntervalMs = intent?.getLongExtra(EXTRA_INTERVAL_MS, 33L)?.coerceIn(16L, 120L) ?: 33L
@@ -168,19 +219,34 @@ class AudioRecordingService : Service() {
         }
     }
 
-    private fun startRecordingSession(
+    private fun setFloatingWaveformVisible(visible: Boolean) {
+        serviceScope.launch { app.settingsRepository.setFloatingWaveformVisible(visible) }
+        mainHandler.post {
+            val updated = _snapshot.updateAndGetCompat { it.copy(isFloatingWaveformVisible = visible) }
+            floatingControls?.update(updated)
+            app.logManager.log(LogSeverity.INFO, "Overlay", "Floating waveform visibility set to $visible")
+            stopSelfIfCompletelyIdle()
+        }
+    }
+
+    private fun startCaptureSession(
         resultCode: Int,
         dataIntent: Intent?,
-        preset: AudioQualityPreset
+        preset: AudioQualityPreset,
+        startRecordingImmediately: Boolean
     ) {
         serviceScope.launch {
             transitionMutex.withLock {
-                if (!RecordingState.canTransition(_snapshot.value.state, RecordingState.STARTING)) {
+                // Reuse existing active capture session without creating a duplicate MediaProjection/AudioRecord
+                if (hasLiveCaptureSession) {
                     app.logManager.log(
-                        LogSeverity.WARN,
+                        LogSeverity.INFO,
                         "Service",
-                        "Duplicate start ignored; active state=${_snapshot.value.state}"
+                        "Reusing active capture session (startRec=$startRecordingImmediately)"
                     )
+                    if (startRecordingImmediately && _snapshot.value.state == RecordingState.IDLE) {
+                        beginEncoderLocked(preset)
+                    }
                     return@withLock
                 }
 
@@ -190,6 +256,7 @@ class AudioRecordingService : Service() {
                     _snapshot.update {
                         it.copy(
                             state = RecordingState.IDLE,
+                            isCaptureActive = false,
                             lastError = err,
                             diagnostics = it.diagnostics.copy(
                                 signalState = CaptureSignalState.CAPTURE_ERROR,
@@ -199,13 +266,15 @@ class AudioRecordingService : Service() {
                         )
                     }
                     stopForegroundSafely()
+                    mainHandler.post { floatingControls?.update(_snapshot.value) }
+                    stopSelfIfCompletelyIdle()
                     return@withLock
                 }
 
                 activePreset = preset
-                stopRequested.set(false)
-                isPaused.set(false)
-                accumulatedDurationMs = 0L
+                captureStopRequested.set(false)
+                isRecordingPaused.set(false)
+                isRecordingFeedingEncoder.set(false)
                 silentFrameStreak = 0
                 totalPcmSamples = 0L
                 totalCapturedBytes = 0L
@@ -218,22 +287,6 @@ class AudioRecordingService : Service() {
                 waveformIntervalMs = settings.animationPreset.waveformIntervalMs
                 lowPerfVisualizer = settings.lowPerformanceVisualizer
 
-                val startingSnapshot = RecordingSnapshot(
-                    state = RecordingState.STARTING,
-                    durationMs = 0L,
-                    activePreset = preset,
-                    activeFormatLabel = "${preset.codecLabel} · ${preset.compressionTag}",
-                    lastError = null,
-                    isOverlayVisible = floatingControls?.isShowing == true,
-                    diagnostics = CaptureDiagnostics(
-                        sampleRate = preset.sampleRate,
-                        channelCount = preset.channels,
-                        pcmFormat = "PCM_16BIT",
-                        signalState = CaptureSignalState.NO_DATA
-                    )
-                )
-                _snapshot.value = startingSnapshot
-
                 try {
                     val projManager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                     val projection = projManager.getMediaProjection(resultCode, dataIntent)
@@ -242,23 +295,13 @@ class AudioRecordingService : Service() {
                     val callback = object : MediaProjection.Callback() {
                         override fun onStop() {
                             app.logManager.log(LogSeverity.WARN, "Projection", "MediaProjection revoked or stopped by OS")
-                            if (_snapshot.value.state == RecordingState.RECORDING ||
-                                _snapshot.value.state == RecordingState.PAUSED
-                            ) {
-                                stopRecordingSession(reason = "MediaProjection revoked")
-                            }
+                            stopCaptureAndRecording(reason = "MediaProjection revoked")
                         }
                     }
                     projection.registerCallback(callback, mainHandler)
                     mediaProjection = projection
                     projectionCallback = callback
                     app.logManager.log(LogSeverity.INFO, "Projection", "MediaProjection acquired & callback registered")
-
-                    val outTmp = app.fileManager.createTempFile(preset)
-                    tempFile = outTmp
-                    val streamEncoder = app.encoderManager.createEncoder(preset, outTmp)
-                    streamEncoder.open()
-                    encoder = streamEncoder
 
                     app.captureManager.initialize(projection, preset)
                     app.captureManager.start()
@@ -268,54 +311,69 @@ class AudioRecordingService : Service() {
                     val pcmAnalyzer = AudioSignalAnalyzer(
                         sampleRate = actualSr,
                         channels = actualCh,
-                        barCount = RecordingSnapshot.SPECTRUM_BAR_COUNT
+                        barCount = RecordingSnapshot.SPECTRUM_BAR_COUNT,
+                        waveformBarCount = RecordingSnapshot.WAVEFORM_BAR_COUNT
                     )
                     analyzer = pcmAnalyzer
 
+                    val previewSnap = _snapshot.updateAndGetCompat { prev ->
+                        prev.copy(
+                            state = RecordingState.IDLE,
+                            durationMs = 0L,
+                            activePreset = preset,
+                            activeFormatLabel = "${preset.codecLabel} · ${preset.compressionTag}",
+                            isCaptureActive = true,
+                            isFloatingWaveformVisible = settings.floatingWaveformVisible,
+                            lastError = null,
+                            diagnostics = CaptureDiagnostics(
+                                audioRecordInitState = app.captureManager.initStateLabel(),
+                                audioRecordRecordingState = app.captureManager.recordingStateLabel(),
+                                sampleRate = actualSr,
+                                channelCount = actualCh,
+                                pcmFormat = "PCM_16BIT",
+                                bufferSizeBytes = app.captureManager.configuredBufferBytes,
+                                signalState = CaptureSignalState.NO_DATA
+                            )
+                        )
+                    }
+                    app.notificationManager.update(previewSnap)
+
                     if (settings.floatingControlsEnabled) {
                         mainHandler.post {
+                            floatingControls?.restoreBubblePosition(settings.bubblePosX, settings.bubblePosY)
+                            floatingControls?.restoreWaveformPosition(settings.waveformPosX, settings.waveformPosY)
                             val shown = floatingControls?.show(_snapshot.value) == true
                             _snapshot.update { it.copy(isOverlayVisible = shown) }
                         }
+                    } else if (settings.floatingWaveformVisible) {
+                        mainHandler.post {
+                            floatingControls?.restoreWaveformPosition(settings.waveformPosX, settings.waveformPosY)
+                            floatingControls?.syncFloatingWaveform(_snapshot.value)
+                        }
                     }
 
-                    segmentStartMs = System.currentTimeMillis()
-                    val recSnapshot = startingSnapshot.copy(
-                        state = RecordingState.RECORDING,
-                        activeEncoderBackend = streamEncoder.backendName,
-                        currentFileName = outTmp.name,
-                        diagnostics = CaptureDiagnostics(
-                            audioRecordInitState = app.captureManager.initStateLabel(),
-                            audioRecordRecordingState = app.captureManager.recordingStateLabel(),
-                            sampleRate = actualSr,
-                            channelCount = actualCh,
-                            pcmFormat = "PCM_16BIT",
-                            bufferSizeBytes = app.captureManager.configuredBufferBytes,
-                            signalState = CaptureSignalState.NO_DATA
-                        )
-                    )
-                    _snapshot.value = recSnapshot
-                    app.notificationManager.update(recSnapshot)
-                    mainHandler.post { floatingControls?.update(recSnapshot) }
-
+                    startCaptureLoop(pcmAnalyzer, actualCh)
                     app.logManager.log(
                         LogSeverity.INFO,
-                        "Service",
-                        "Recording LIVE (${preset.codecLabel}, ${streamEncoder.backendName}, ${actualSr}Hz/${actualCh}ch)"
+                        "Capture",
+                        "Live audio capture preview ACTIVE (${actualSr}Hz/${actualCh}ch)"
                     )
 
-                    startTimerLoop()
-                    startCaptureLoop(preset, streamEncoder, pcmAnalyzer)
+                    if (startRecordingImmediately) {
+                        beginEncoderLocked(preset)
+                    }
                 } catch (e: Exception) {
-                    recordCaptureError("Service", "Start recording failed", e)
-                    cleanupResources(abortEncoder = true)
+                    recordCaptureError("Service", "Start capture session failed", e)
+                    cleanupAllResources(abortEncoder = true)
                     _snapshot.update {
                         it.copy(
                             state = RecordingState.IDLE,
                             durationMs = 0L,
+                            isCaptureActive = false,
                             amplitude = 0f,
+                            waveformBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
                             spectrumBars = List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f },
-                            lastError = e.message ?: "Failed to start internal audio recording.",
+                            lastError = e.message ?: "Failed to initialize internal audio capture.",
                             diagnostics = it.diagnostics.copy(
                                 audioRecordInitState = app.captureManager.initStateLabel(),
                                 audioRecordRecordingState = app.captureManager.recordingStateLabel(),
@@ -327,17 +385,117 @@ class AudioRecordingService : Service() {
                     }
                     stopForegroundSafely()
                     mainHandler.post { floatingControls?.update(_snapshot.value) }
+                    stopSelfIfCompletelyIdle()
                 }
             }
         }
     }
 
+    private fun startEncoderOnActiveCapture(presetOverride: AudioQualityPreset?) {
+        serviceScope.launch {
+            transitionMutex.withLock {
+                if (!hasLiveCaptureSession) {
+                    app.logManager.log(LogSeverity.WARN, "Service", "Cannot start recording without active capture session")
+                    return@withLock
+                }
+                beginEncoderLocked(presetOverride)
+            }
+        }
+    }
+
+    private suspend fun beginEncoderLocked(presetOverride: AudioQualityPreset?) {
+        if (!RecordingState.canTransition(_snapshot.value.state, RecordingState.STARTING)) {
+            app.logManager.log(
+                LogSeverity.WARN,
+                "Service",
+                "Duplicate start ignored; active state=${_snapshot.value.state}"
+            )
+            return
+        }
+
+        val settings = app.settingsRepository.getCurrent()
+        val chosenPreset = presetOverride ?: settings.audioQualityPreset
+        activePreset = chosenPreset
+        accumulatedDurationMs = 0L
+        recordingPcmSamples = 0L
+        recordingNonSilentBuffers = 0L
+        silentFrameStreak = 0
+        isRecordingPaused.set(false)
+
+        val startingSnap = _snapshot.updateAndGetCompat { prev ->
+            prev.copy(
+                state = RecordingState.STARTING,
+                durationMs = 0L,
+                activePreset = chosenPreset,
+                activeFormatLabel = "${chosenPreset.codecLabel} · ${chosenPreset.compressionTag}",
+                lastError = null,
+                lastSavedRecordingName = null
+            )
+        }
+        app.notificationManager.update(startingSnap)
+
+        try {
+            val outTmp = app.fileManager.createTempFile(chosenPreset)
+            val streamEncoder = app.encoderManager.createEncoder(chosenPreset, outTmp)
+            streamEncoder.open()
+
+            synchronized(encoderLock) {
+                tempFile = outTmp
+                activeEncoder = streamEncoder
+            }
+            isRecordingFeedingEncoder.set(true)
+            segmentStartMs = System.currentTimeMillis()
+
+            val recSnap = _snapshot.updateAndGetCompat { prev ->
+                prev.copy(
+                    state = RecordingState.RECORDING,
+                    activePreset = chosenPreset,
+                    activeFormatLabel = "${chosenPreset.codecLabel} · ${chosenPreset.compressionTag}",
+                    activeEncoderBackend = streamEncoder.backendName,
+                    currentFileName = outTmp.name,
+                    isCaptureActive = true,
+                    diagnostics = prev.diagnostics.copy(
+                        encoderInputBytes = 0L,
+                        encoderOutputBytes = 0L
+                    )
+                )
+            }
+            app.notificationManager.update(recSnap)
+            mainHandler.post { floatingControls?.update(recSnap) }
+            startTimerLoop()
+
+            app.logManager.log(
+                LogSeverity.INFO,
+                "Service",
+                "Recording LIVE reusing active capture (${chosenPreset.codecLabel}, ${streamEncoder.backendName})"
+            )
+        } catch (e: Exception) {
+            recordCaptureError("Service", "Failed opening encoder on active capture", e)
+            synchronized(encoderLock) {
+                runCatching { activeEncoder?.abort() }
+                activeEncoder = null
+                runCatching { tempFile?.delete() }
+                tempFile = null
+            }
+            isRecordingFeedingEncoder.set(false)
+            val failSnap = _snapshot.updateAndGetCompat { prev ->
+                prev.copy(
+                    state = RecordingState.IDLE,
+                    durationMs = 0L,
+                    lastError = e.message ?: "Failed to start encoder."
+                )
+            }
+            app.notificationManager.update(failSnap)
+            mainHandler.post { floatingControls?.update(failSnap) }
+        }
+    }
+
     private fun startCaptureLoop(
-        preset: AudioQualityPreset,
-        streamEncoder: AudioStreamEncoder,
-        pcmAnalyzer: AudioSignalAnalyzer
+        pcmAnalyzer: AudioSignalAnalyzer,
+        channels: Int
     ) {
-        val frameChunkSamples = 1024 * preset.channels
+        captureJob?.cancel()
+        val frameChunkSamples = 1024 * channels.coerceAtLeast(1)
         val buffer = ShortArray(frameChunkSamples)
         var lastUiEmitMs = 0L
         var lastDataReceivedMs = System.currentTimeMillis()
@@ -347,12 +505,7 @@ class AudioRecordingService : Service() {
 
         captureJob = serviceScope.launch(Dispatchers.IO) {
             try {
-                while (isActive && !stopRequested.get()) {
-                    if (isPaused.get()) {
-                        delay(30L)
-                        continue
-                    }
-
+                while (isActive && !captureStopRequested.get()) {
                     val read = app.captureManager.readNonBlocking(buffer)
                     val now = System.currentTimeMillis()
 
@@ -361,10 +514,29 @@ class AudioRecordingService : Service() {
                             lastDataReceivedMs = now
                             loggedNoDataWarning = false
 
-                            // 1. Shared PCM feed -> Encoder
-                            streamEncoder.writePcm(buffer, read)
+                            var encIn = 0L
+                            var encOut = 0L
+                            // 1. Feed encoder ONLY while actively recording (never during preview or pause)
+                            if (isRecordingFeedingEncoder.get() && !isRecordingPaused.get()) {
+                                synchronized(encoderLock) {
+                                    val enc = activeEncoder
+                                    if (enc != null) {
+                                        enc.writePcm(buffer, read)
+                                        recordingPcmSamples += read.toLong()
+                                        encIn = enc.inputBytes
+                                        encOut = enc.outputBytes
+                                    }
+                                }
+                            } else {
+                                synchronized(encoderLock) {
+                                    activeEncoder?.let { enc ->
+                                        encIn = enc.inputBytes
+                                        encOut = enc.outputBytes
+                                    }
+                                }
+                            }
 
-                            // 2. Shared PCM feed -> Signal & FFT Analyzer
+                            // 2. Always feed shared PCM stream -> Signal & Waveform Analyzer
                             val analysis = pcmAnalyzer.analyze(
                                 interleavedSamples = buffer,
                                 sampleCount = read,
@@ -378,6 +550,9 @@ class AudioRecordingService : Service() {
                             }
                             if (!analysis.isSilent) {
                                 nonSilentBuffers++
+                                if (isRecordingFeedingEncoder.get() && !isRecordingPaused.get()) {
+                                    recordingNonSilentBuffers++
+                                }
                                 silentFrameStreak = 0
                                 if (!loggedFirstAudio) {
                                     loggedFirstAudio = true
@@ -385,7 +560,7 @@ class AudioRecordingService : Service() {
                                         LogSeverity.INFO,
                                         "Capture",
                                         "Non-silent internal audio DETECTED (rms=${"%.4f".format(analysis.rms)}, " +
-                                            "peak=${"%.4f".format(analysis.peak)}, domHz=${"%.1f".format(analysis.dominantFrequencyHz)})"
+                                            "peak=${"%.4f".format(analysis.peak)})"
                                     )
                                 }
                             } else {
@@ -402,19 +577,26 @@ class AudioRecordingService : Service() {
                                 )
                             }
 
-                            // 3. Throttled Flow emission for smooth Compose rendering
+                            // 3. Throttled emission feeding BOTH main UI and floating waveform
                             val interval = if (lowPerfVisualizer) maxOf(waveformIntervalMs, 100L) else waveformIntervalMs
                             if (now - lastUiEmitMs >= interval) {
                                 lastUiEmitMs = now
+                                val waveBars = if (lowPerfVisualizer) {
+                                    List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f }
+                                } else {
+                                    analysis.waveformBars.toList()
+                                }
                                 val bars = if (lowPerfVisualizer) {
                                     List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f }
                                 } else {
                                     analysis.spectrumBars.toList()
                                 }
-                                _snapshot.update { prev ->
+                                val updatedSnap = _snapshot.updateAndGetCompat { prev ->
                                     prev.copy(
                                         amplitude = analysis.rms,
+                                        waveformBars = waveBars,
                                         spectrumBars = bars,
+                                        isCaptureActive = true,
                                         isSilentWarning = silentFrameStreak > 80,
                                         diagnostics = prev.diagnostics.copy(
                                             audioRecordInitState = app.captureManager.initStateLabel(),
@@ -426,18 +608,24 @@ class AudioRecordingService : Service() {
                                             currentRmsDb = analysis.rmsDb,
                                             zeroFilledBuffers = zeroFilledBuffers,
                                             nonSilentBuffers = nonSilentBuffers,
-                                            encoderInputBytes = streamEncoder.inputBytes,
-                                            encoderOutputBytes = streamEncoder.outputBytes,
+                                            encoderInputBytes = encIn,
+                                            encoderOutputBytes = encOut,
                                             dominantFrequencyHz = analysis.dominantFrequencyHz,
                                             signalState = analysis.signalState
                                         )
                                     )
                                 }
+                                mainHandler.post {
+                                    if (floatingControls?.isWaveformWindowShowing == true ||
+                                        updatedSnap.isFloatingWaveformVisible
+                                    ) {
+                                        floatingControls?.syncFloatingWaveform(updatedSnap)
+                                    }
+                                }
                             }
                         }
 
                         read == 0 -> {
-                            // No samples available yet on non-blocking read
                             val silentMs = now - lastDataReceivedMs
                             if (silentMs >= NO_DATA_TIMEOUT_MS) {
                                 if (!loggedNoDataWarning) {
@@ -452,9 +640,10 @@ class AudioRecordingService : Service() {
                                 if (now - lastUiEmitMs >= 200L) {
                                     lastUiEmitMs = now
                                     pcmAnalyzer.reset()
-                                    _snapshot.update { prev ->
+                                    val clearedSnap = _snapshot.updateAndGetCompat { prev ->
                                         prev.copy(
                                             amplitude = 0f,
+                                            waveformBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
                                             spectrumBars = List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f },
                                             diagnostics = prev.diagnostics.copy(
                                                 audioRecordInitState = app.captureManager.initStateLabel(),
@@ -467,6 +656,7 @@ class AudioRecordingService : Service() {
                                             )
                                         )
                                     }
+                                    mainHandler.post { floatingControls?.update(clearedSnap) }
                                 }
                             }
                             delay(8L)
@@ -475,15 +665,15 @@ class AudioRecordingService : Service() {
                         else -> {
                             val err = "AudioRecord.read() error code=$read"
                             recordCaptureError("Capture", err, null)
-                            stopRecordingSession("Capture stream interrupted (code=$read)")
+                            stopCaptureAndRecording("Capture stream interrupted (code=$read)")
                             break
                         }
                     }
                 }
             } catch (e: Exception) {
                 recordCaptureError("Capture", "Capture loop exception", e)
-                if (!stopRequested.get()) {
-                    stopRecordingSession("Unexpected capture error: ${e.message}")
+                if (!captureStopRequested.get()) {
+                    stopCaptureAndRecording("Unexpected capture error: ${e.message}")
                 }
             }
         }
@@ -492,15 +682,13 @@ class AudioRecordingService : Service() {
     private fun startTimerLoop() {
         timerJob?.cancel()
         timerJob = serviceScope.launch {
-            while (isActive && !stopRequested.get()) {
+            while (isActive && _snapshot.value.state == RecordingState.RECORDING) {
                 val snap = _snapshot.value
-                if (snap.state == RecordingState.RECORDING) {
-                    val elapsed = accumulatedDurationMs + (System.currentTimeMillis() - segmentStartMs)
-                    val updated = snap.copy(durationMs = elapsed)
-                    _snapshot.value = updated
-                    app.notificationManager.update(updated)
-                    mainHandler.post { floatingControls?.update(updated) }
-                }
+                val elapsed = accumulatedDurationMs + (System.currentTimeMillis() - segmentStartMs)
+                val updated = snap.copy(durationMs = elapsed)
+                _snapshot.value = updated
+                app.notificationManager.update(updated)
+                mainHandler.post { floatingControls?.update(updated) }
                 delay(500L)
             }
         }
@@ -510,27 +698,24 @@ class AudioRecordingService : Service() {
         serviceScope.launch {
             transitionMutex.withLock {
                 if (!RecordingState.canTransition(_snapshot.value.state, RecordingState.PAUSED)) return@withLock
-                isPaused.set(true)
+                // Keep AudioRecord + live waveform running; only stop feeding PCM into the encoder!
+                isRecordingPaused.set(true)
                 accumulatedDurationMs += (System.currentTimeMillis() - segmentStartMs).coerceAtLeast(0L)
-                app.captureManager.stop()
-                analyzer?.reset()
-                val paused = _snapshot.value.copy(
-                    state = RecordingState.PAUSED,
-                    durationMs = accumulatedDurationMs,
-                    amplitude = 0f,
-                    spectrumBars = List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f },
-                    diagnostics = _snapshot.value.diagnostics.copy(
-                        audioRecordRecordingState = app.captureManager.recordingStateLabel(),
-                        currentRms = 0f,
-                        currentPeak = 0f,
-                        currentRmsDb = AudioSignalAnalyzer.MIN_DB,
-                        dominantFrequencyHz = 0f
+                timerJob?.cancel()
+                timerJob = null
+                val paused = _snapshot.updateAndGetCompat { prev ->
+                    prev.copy(
+                        state = RecordingState.PAUSED,
+                        durationMs = accumulatedDurationMs
                     )
-                )
-                _snapshot.value = paused
+                }
                 app.notificationManager.update(paused)
                 mainHandler.post { floatingControls?.update(paused) }
-                app.logManager.log(LogSeverity.INFO, "Service", "Recording paused at ${accumulatedDurationMs}ms")
+                app.logManager.log(
+                    LogSeverity.INFO,
+                    "Service",
+                    "Recording paused at ${accumulatedDurationMs}ms (live capture preview kept active)"
+                )
             }
         }
     }
@@ -539,170 +724,244 @@ class AudioRecordingService : Service() {
         serviceScope.launch {
             transitionMutex.withLock {
                 if (!RecordingState.canTransition(_snapshot.value.state, RecordingState.RECORDING)) return@withLock
-                try {
-                    app.captureManager.start()
-                    segmentStartMs = System.currentTimeMillis()
-                    isPaused.set(false)
-                    silentFrameStreak = 0
-                    val resumed = _snapshot.value.copy(
-                        state = RecordingState.RECORDING,
-                        diagnostics = _snapshot.value.diagnostics.copy(
-                            audioRecordRecordingState = app.captureManager.recordingStateLabel()
-                        )
-                    )
-                    _snapshot.value = resumed
-                    app.notificationManager.update(resumed)
-                    mainHandler.post { floatingControls?.update(resumed) }
-                    app.logManager.log(LogSeverity.INFO, "Service", "Recording resumed")
-                } catch (e: Exception) {
-                    recordCaptureError("Service", "Resume failed", e)
-                    stopRecordingSession("Resume failed: ${e.message}")
+                if (!hasLiveCaptureSession) {
+                    recordCaptureError("Service", "Capture session ended; cannot resume", null)
+                    stopRecordingOnly("Capture session lost")
+                    return@withLock
+                }
+                segmentStartMs = System.currentTimeMillis()
+                isRecordingPaused.set(false)
+                silentFrameStreak = 0
+                val resumed = _snapshot.updateAndGetCompat { prev ->
+                    prev.copy(state = RecordingState.RECORDING)
+                }
+                app.notificationManager.update(resumed)
+                mainHandler.post { floatingControls?.update(resumed) }
+                startTimerLoop()
+                app.logManager.log(LogSeverity.INFO, "Service", "Recording resumed on active capture")
+            }
+        }
+    }
+
+    /** Stops and finalizes the current file recording while KEEPING live capture preview active. */
+    private fun stopRecordingOnly(reason: String) {
+        serviceScope.launch {
+            transitionMutex.withLock {
+                finalizeRecordingLocked(reason = reason, keepCaptureAlive = hasLiveCaptureSession)
+            }
+        }
+    }
+
+    /** Stops any active recording AND shuts down MediaProjection / AudioRecord cleanly. */
+    private fun stopCaptureAndRecording(reason: String) {
+        serviceScope.launch {
+            transitionMutex.withLock {
+                if (_snapshot.value.state != RecordingState.IDLE) {
+                    finalizeRecordingLocked(reason = reason, keepCaptureAlive = false)
+                } else {
+                    tearDownCaptureSessionLocked(reason)
                 }
             }
         }
     }
 
-    private fun stopRecordingSession(reason: String) {
-        serviceScope.launch {
-            transitionMutex.withLock {
-                val current = _snapshot.value.state
-                if (!RecordingState.canTransition(current, RecordingState.STOPPING)) return@withLock
+    private suspend fun finalizeRecordingLocked(reason: String, keepCaptureAlive: Boolean) {
+        val current = _snapshot.value.state
+        if (!RecordingState.canTransition(current, RecordingState.STOPPING)) return
 
-                stopRequested.set(true)
-                isPaused.set(false)
-                val finalDurationMs = if (current == RecordingState.RECORDING) {
-                    accumulatedDurationMs + (System.currentTimeMillis() - segmentStartMs).coerceAtLeast(0L)
-                } else {
-                    accumulatedDurationMs
+        val finalDurationMs = if (current == RecordingState.RECORDING) {
+            accumulatedDurationMs + (System.currentTimeMillis() - segmentStartMs).coerceAtLeast(0L)
+        } else {
+            accumulatedDurationMs
+        }
+
+        // Detach encoder immediately under lock without interrupting the live PCM reader thread
+        isRecordingFeedingEncoder.set(false)
+        isRecordingPaused.set(false)
+        timerJob?.cancel()
+        timerJob = null
+
+        val stopping = _snapshot.updateAndGetCompat { prev ->
+            prev.copy(state = RecordingState.STOPPING, durationMs = finalDurationMs)
+        }
+        app.notificationManager.update(stopping)
+        mainHandler.post { floatingControls?.update(stopping) }
+
+        val detachedEncoder: AudioStreamEncoder?
+        val detachedTemp: File?
+        val recSamples = recordingPcmSamples
+        synchronized(encoderLock) {
+            detachedEncoder = activeEncoder
+            detachedTemp = tempFile
+            activeEncoder = null
+            tempFile = null
+        }
+
+        app.logManager.log(
+            LogSeverity.INFO,
+            "Service",
+            "Finalizing recording ($reason) | duration=${finalDurationMs}ms | recPcmSamples=$recSamples | keepCapture=$keepCaptureAlive"
+        )
+
+        var savedName: String? = null
+        var errorMessage: String? = null
+        var finalEncIn = 0L
+        var finalEncOut = 0L
+
+        try {
+            if (detachedEncoder != null && detachedTemp != null) {
+                val stats = detachedEncoder.finalize()
+                finalEncIn = stats.inputBytes
+                finalEncOut = stats.outputBytes
+
+                if (recSamples <= 0L) {
+                    runCatching { detachedTemp.delete() }
+                    throw IllegalStateException(
+                        "NO DATA: Zero PCM samples were captured during this recording. Ensure audio is playing in a capture-permitted app."
+                    )
+                }
+                if (stats.outputBytes <= 0L || stats.fileSizeBytes <= 0L) {
+                    runCatching { detachedTemp.delete() }
+                    throw IllegalStateException(
+                        "Encoder produced 0 output bytes from ${stats.inputBytes} input PCM bytes."
+                    )
                 }
 
-                val stopping = _snapshot.value.copy(
-                    state = RecordingState.STOPPING,
+                val verify = AudioEncoderManager.verifyFileFormat(detachedTemp, activePreset.extension)
+                if (!verify.isValid) {
+                    runCatching { detachedTemp.delete() }
+                    throw IllegalStateException("Encoded output failed format check: ${verify.details}")
+                }
+
+                val saved = app.fileManager.publishRecording(detachedTemp, activePreset, finalDurationMs)
+                val entity = RecordingEntity(
+                    fileName = saved.fileName,
+                    uriString = saved.uriString,
+                    format = activePreset.codecLabel,
+                    mimeType = activePreset.mimeType,
+                    isLossless = activePreset.isLossless,
                     durationMs = finalDurationMs,
-                    amplitude = 0f,
-                    spectrumBars = List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f }
+                    sampleRate = activePreset.sampleRate,
+                    channels = activePreset.channels,
+                    bitrateKbps = activePreset.bitrateKbps,
+                    fileSizeBytes = saved.fileSizeBytes,
+                    createdAtMs = System.currentTimeMillis(),
+                    encoderBackend = stats.backendName
                 )
-                _snapshot.value = stopping
-                app.notificationManager.update(stopping)
+                app.recordingRepository.insertUnique(entity)
+                savedName = saved.fileName
                 app.logManager.log(
                     LogSeverity.INFO,
-                    "Service",
-                    "Stopping ($reason) | duration=${finalDurationMs}ms | pcmSamples=$totalPcmSamples | " +
-                        "pcmBytes=$totalCapturedBytes | zeroBuffers=$zeroFilledBuffers | nonSilentBuffers=$nonSilentBuffers"
+                    "Storage",
+                    "Committed ${saved.fileName} (${verify.detectedFormat}, encIn=${finalEncIn}B, encOut=${finalEncOut}B)"
                 )
-
-                captureJob?.join()
-                captureJob = null
-                timerJob?.cancel()
-                timerJob = null
-                analyzer?.reset()
-                analyzer = null
-
-                app.captureManager.release()
-
-                var savedName: String? = null
-                var errorMessage: String? = null
-                val activeEncoder = encoder
-                val activeTemp = tempFile
-                encoder = null
-                tempFile = null
-                var finalEncIn = 0L
-                var finalEncOut = 0L
-
-                try {
-                    if (activeEncoder != null && activeTemp != null) {
-                        val stats = activeEncoder.finalize()
-                        finalEncIn = stats.inputBytes
-                        finalEncOut = stats.outputBytes
-
-                        // Strictly refuse to report success on empty/NO_DATA sessions
-                        if (totalPcmSamples == 0L) {
-                            runCatching { activeTemp.delete() }
-                            throw IllegalStateException(
-                                "NO DATA: AudioRecord delivered 0 PCM samples. Ensure media is playing in a capture-permitted app."
-                            )
-                        }
-                        if (stats.outputBytes <= 0L || stats.fileSizeBytes <= 0L) {
-                            runCatching { activeTemp.delete() }
-                            throw IllegalStateException(
-                                "Encoder produced 0 output bytes from ${stats.inputBytes} input PCM bytes."
-                            )
-                        }
-
-                        val verify = AudioEncoderManager.verifyFileFormat(activeTemp, activePreset.extension)
-                        if (!verify.isValid) {
-                            runCatching { activeTemp.delete() }
-                            throw IllegalStateException("Encoded output failed format check: ${verify.details}")
-                        }
-
-                        val saved = app.fileManager.publishRecording(activeTemp, activePreset, finalDurationMs)
-                        val entity = RecordingEntity(
-                            fileName = saved.fileName,
-                            uriString = saved.uriString,
-                            format = activePreset.codecLabel,
-                            mimeType = activePreset.mimeType,
-                            isLossless = activePreset.isLossless,
-                            durationMs = finalDurationMs,
-                            sampleRate = activePreset.sampleRate,
-                            channels = activePreset.channels,
-                            bitrateKbps = activePreset.bitrateKbps,
-                            fileSizeBytes = saved.fileSizeBytes,
-                            createdAtMs = System.currentTimeMillis(),
-                            encoderBackend = stats.backendName
-                        )
-                        app.recordingRepository.insertUnique(entity)
-                        savedName = saved.fileName
-                        app.logManager.log(
-                            LogSeverity.INFO,
-                            "Storage",
-                            "Committed ${saved.fileName} (${verify.detectedFormat}, encIn=${finalEncIn}B, encOut=${finalEncOut}B)"
-                        )
-                    }
-                } catch (e: Exception) {
-                    errorMessage = e.message ?: "Failed to finalize recording."
-                    recordCaptureError("Service", "Finalize failed", e)
-                    runCatching { activeTemp?.delete() }
-                } finally {
-                    releaseProjection()
-                    val finalSignalState = when {
-                        errorMessage != null -> CaptureSignalState.CAPTURE_ERROR
-                        totalPcmSamples == 0L -> CaptureSignalState.NO_DATA
-                        nonSilentBuffers == 0L -> CaptureSignalState.SILENCE
-                        else -> CaptureSignalState.AUDIO_DETECTED
-                    }
-                    _snapshot.value = RecordingSnapshot(
-                        state = RecordingState.IDLE,
-                        durationMs = 0L,
-                        activePreset = activePreset,
-                        activeFormatLabel = "${activePreset.codecLabel} · ${activePreset.compressionTag}",
-                        spectrumBars = List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f },
-                        lastError = errorMessage,
-                        lastSavedRecordingName = savedName,
-                        isOverlayVisible = floatingControls?.isShowing == true,
-                        diagnostics = CaptureDiagnostics(
-                            audioRecordInitState = "RELEASED",
-                            audioRecordRecordingState = "STOPPED",
-                            pcmSamplesReceived = totalPcmSamples,
-                            totalCapturedBytes = totalCapturedBytes,
-                            zeroFilledBuffers = zeroFilledBuffers,
-                            nonSilentBuffers = nonSilentBuffers,
-                            sampleRate = activePreset.sampleRate,
-                            channelCount = activePreset.channels,
-                            pcmFormat = "PCM_16BIT",
-                            encoderInputBytes = finalEncIn,
-                            encoderOutputBytes = finalEncOut,
-                            signalState = finalSignalState,
-                            lastError = errorMessage ?: lastErrorMessage,
-                            lastErrorTimestampMs = lastErrorTsMs
-                        )
-                    )
-                    mainHandler.post { floatingControls?.update(_snapshot.value) }
-                    stopForegroundSafely()
-                    if (floatingControls?.isShowing != true) {
-                        stopSelf()
-                    }
-                }
             }
+        } catch (e: Exception) {
+            errorMessage = e.message ?: "Failed to finalize recording."
+            recordCaptureError("Service", "Finalize failed", e)
+            runCatching { detachedTemp?.delete() }
+        }
+
+        if (keepCaptureAlive && hasLiveCaptureSession) {
+            val readySnap = _snapshot.updateAndGetCompat { prev ->
+                prev.copy(
+                    state = RecordingState.IDLE,
+                    durationMs = 0L,
+                    activePreset = activePreset,
+                    activeFormatLabel = "${activePreset.codecLabel} · ${activePreset.compressionTag}",
+                    currentFileName = null,
+                    isCaptureActive = true,
+                    lastError = errorMessage,
+                    lastSavedRecordingName = savedName,
+                    diagnostics = prev.diagnostics.copy(
+                        encoderInputBytes = finalEncIn,
+                        encoderOutputBytes = finalEncOut
+                    )
+                )
+            }
+            app.notificationManager.update(readySnap)
+            mainHandler.post { floatingControls?.update(readySnap) }
+        } else {
+            tearDownCaptureSessionLocked(
+                reason = reason,
+                lastSavedName = savedName,
+                overrideError = errorMessage,
+                finalEncIn = finalEncIn,
+                finalEncOut = finalEncOut
+            )
+        }
+    }
+
+    private suspend fun tearDownCaptureSessionLocked(
+        reason: String,
+        lastSavedName: String? = null,
+        overrideError: String? = null,
+        finalEncIn: Long = 0L,
+        finalEncOut: Long = 0L
+    ) {
+        captureStopRequested.set(true)
+        isRecordingFeedingEncoder.set(false)
+        isRecordingPaused.set(false)
+        timerJob?.cancel()
+        timerJob = null
+        captureJob?.join()
+        captureJob = null
+        analyzer?.reset()
+        analyzer = null
+        app.captureManager.release()
+        releaseProjection()
+
+        val finalSignalState = when {
+            overrideError != null -> CaptureSignalState.CAPTURE_ERROR
+            totalPcmSamples == 0L -> CaptureSignalState.NO_DATA
+            nonSilentBuffers == 0L -> CaptureSignalState.SILENCE
+            else -> CaptureSignalState.AUDIO_DETECTED
+        }
+
+        val idleSnap = RecordingSnapshot(
+            state = RecordingState.IDLE,
+            durationMs = 0L,
+            activePreset = activePreset,
+            activeFormatLabel = "${activePreset.codecLabel} · ${activePreset.compressionTag}",
+            waveformBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+            spectrumBars = List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f },
+            lastError = overrideError ?: if (reason == "MediaProjection revoked") "Capture session ended by system." else null,
+            lastSavedRecordingName = lastSavedName,
+            isOverlayVisible = floatingControls?.isShowing == true,
+            isFloatingWaveformVisible = _snapshot.value.isFloatingWaveformVisible,
+            isCaptureActive = false,
+            diagnostics = CaptureDiagnostics(
+                audioRecordInitState = "RELEASED",
+                audioRecordRecordingState = "STOPPED",
+                pcmSamplesReceived = totalPcmSamples,
+                totalCapturedBytes = totalCapturedBytes,
+                zeroFilledBuffers = zeroFilledBuffers,
+                nonSilentBuffers = nonSilentBuffers,
+                sampleRate = activePreset.sampleRate,
+                channelCount = activePreset.channels,
+                pcmFormat = "PCM_16BIT",
+                encoderInputBytes = finalEncIn,
+                encoderOutputBytes = finalEncOut,
+                signalState = finalSignalState,
+                lastError = overrideError ?: lastErrorMessage,
+                lastErrorTimestampMs = lastErrorTsMs
+            )
+        )
+        _snapshot.value = idleSnap
+        mainHandler.post { floatingControls?.update(idleSnap) }
+        stopForegroundSafely()
+        app.logManager.log(LogSeverity.INFO, "Capture", "Capture session stopped ($reason)")
+        stopSelfIfCompletelyIdle()
+    }
+
+    private fun stopSelfIfCompletelyIdle() {
+        val snap = _snapshot.value
+        if (!snap.isCaptureActive &&
+            snap.state == RecordingState.IDLE &&
+            floatingControls?.isShowing != true &&
+            floatingControls?.isWaveformWindowShowing != true
+        ) {
+            stopSelf()
         }
     }
 
@@ -752,7 +1011,9 @@ class AudioRecordingService : Service() {
         }
     }
 
-    private fun cleanupResources(abortEncoder: Boolean) {
+    private fun cleanupAllResources(abortEncoder: Boolean) {
+        captureStopRequested.set(true)
+        isRecordingFeedingEncoder.set(false)
         timerJob?.cancel()
         captureJob?.cancel()
         timerJob = null
@@ -760,17 +1021,43 @@ class AudioRecordingService : Service() {
         analyzer?.reset()
         analyzer = null
         app.captureManager.release()
-        if (abortEncoder) runCatching { encoder?.abort() }
-        encoder = null
-        tempFile = null
+        synchronized(encoderLock) {
+            if (abortEncoder) runCatching { activeEncoder?.abort() }
+            activeEncoder = null
+            tempFile = null
+        }
         releaseProjection()
+    }
+
+    private fun parsePresetOrNull(name: String?): AudioQualityPreset? {
+        if (name.isNullOrBlank()) return null
+        return runCatching { AudioQualityPreset.valueOf(name) }.getOrNull()
+    }
+
+    private fun parsePreset(name: String?): AudioQualityPreset {
+        return parsePresetOrNull(name) ?: _snapshot.value.activePreset
+    }
+
+    private fun extractDataIntent(intent: Intent?): Intent? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(EXTRA_DATA_INTENT, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(EXTRA_DATA_INTENT)
+        }
     }
 
     override fun onDestroy() {
         app.logManager.log(LogSeverity.INFO, "Service", "AudioRecordingService destroyed")
-        if (_snapshot.value.state != RecordingState.IDLE) {
-            cleanupResources(abortEncoder = true)
-            _snapshot.update { it.copy(state = RecordingState.IDLE, durationMs = 0L) }
+        cleanupAllResources(abortEncoder = true)
+        _snapshot.update {
+            it.copy(
+                state = RecordingState.IDLE,
+                isCaptureActive = false,
+                durationMs = 0L,
+                waveformBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+                spectrumBars = List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f }
+            )
         }
         floatingControls?.hide()
         stopForegroundSafely()
@@ -779,19 +1066,25 @@ class AudioRecordingService : Service() {
     }
 
     companion object {
+        const val ACTION_START_CAPTURE = "com.recordingaudio.saz.action.START_CAPTURE_PREVIEW"
+        const val ACTION_STOP_CAPTURE = "com.recordingaudio.saz.action.STOP_CAPTURE_PREVIEW"
         const val ACTION_START = "com.recordingaudio.saz.action.START_RECORDING"
         const val ACTION_PAUSE = "com.recordingaudio.saz.action.PAUSE_RECORDING"
         const val ACTION_RESUME = "com.recordingaudio.saz.action.RESUME_RECORDING"
         const val ACTION_STOP = "com.recordingaudio.saz.action.STOP_RECORDING"
         const val ACTION_SHOW_OVERLAY = "com.recordingaudio.saz.action.SHOW_OVERLAY"
         const val ACTION_HIDE_OVERLAY = "com.recordingaudio.saz.action.HIDE_OVERLAY"
+        const val ACTION_TOGGLE_FLOATING_WAVEFORM = "com.recordingaudio.saz.action.TOGGLE_FLOATING_WAVEFORM"
+        const val ACTION_SET_FLOATING_WAVEFORM = "com.recordingaudio.saz.action.SET_FLOATING_WAVEFORM"
         const val ACTION_UPDATE_PREFERENCES = "com.recordingaudio.saz.action.UPDATE_PREFERENCES"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_DATA_INTENT = "extra_data_intent"
         const val EXTRA_PRESET = "extra_preset"
+        const val EXTRA_START_RECORDING_AFTER = "extra_start_recording_after"
         const val EXTRA_INTERVAL_MS = "extra_interval_ms"
         const val EXTRA_LOW_PERF = "extra_low_perf"
+        const val EXTRA_WAVEFORM_VISIBLE = "extra_waveform_visible"
 
         private const val NO_DATA_TIMEOUT_MS = 1500L
 
@@ -800,6 +1093,16 @@ class AudioRecordingService : Service() {
 
         fun clearTransientBanner() {
             _snapshot.update { it.copy(lastError = null, lastSavedRecordingName = null) }
+        }
+
+        private inline fun MutableStateFlow<RecordingSnapshot>.updateAndGetCompat(
+            transform: (RecordingSnapshot) -> RecordingSnapshot
+        ): RecordingSnapshot {
+            while (true) {
+                val cur = value
+                val next = transform(cur)
+                if (compareAndSet(cur, next)) return next
+            }
         }
     }
 }

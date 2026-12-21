@@ -9,8 +9,11 @@ import com.recordingaudio.saz.logging.LogManager
 import com.recordingaudio.saz.model.AudioQualityPreset
 import com.recordingaudio.saz.model.CaptureSignalState
 import com.recordingaudio.saz.model.LogEntity
+import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
+import com.recordingaudio.saz.overlay.FloatingControlManager
 import com.recordingaudio.saz.storage.RecordingFileManager
+import com.recordingaudio.saz.ui.components.MainWaveformDefaults
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -18,6 +21,7 @@ import org.junit.Test
 import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.sin
 
 class PulseCapCoreUnitTest {
@@ -309,5 +313,195 @@ class PulseCapCoreUnitTest {
         assertEquals("00:05", RecordingFileManager.formatDuration(5_400L))
         assertEquals("01:02:03", RecordingFileManager.formatDuration((3600 + 120 + 3) * 1000L))
         assertEquals("2.00 MB", RecordingFileManager.formatFileSize(2L * 1024L * 1024L))
+    }
+
+    @Test
+    fun signalAnalyzer_waveformBarsReflectRealAudioSilenceAndReset() {
+        val barCount = 28
+        val analyzer = AudioSignalAnalyzer(
+            sampleRate = 48000,
+            channels = 2,
+            barCount = 32,
+            fftSize = 1024,
+            waveformBarCount = barCount
+        )
+
+        val noData = analyzer.analyze(ShortArray(0), 0, interpolate = false)
+        assertEquals(barCount, noData.waveformBars.size)
+        assertTrue(noData.waveformBars.all { it == 0f })
+
+        val silence = analyzer.analyze(ShortArray(2048), 2048, interpolate = false)
+        assertEquals(barCount, silence.waveformBars.size)
+        assertTrue(silence.waveformBars.all { it == 0f })
+
+        val tone = generateStereoSine(440.0, 48000, 1024, 0.6)
+        val raw = analyzer.analyze(tone, tone.size, interpolate = false)
+        assertEquals(barCount, raw.waveformBars.size)
+        assertTrue("Expected positive waveform bars for real audio", raw.waveformBars.any { it > 0.25f })
+        assertTrue("Waveform bars must stay normalized in [0, 1]", raw.waveformBars.all { it in 0f..1f })
+
+        analyzer.reset()
+        val attacked = analyzer.analyze(tone, tone.size, interpolate = true)
+        val rawMax = raw.waveformBars.maxOrNull() ?: 0f
+        val attackedMax = attacked.waveformBars.maxOrNull() ?: 0f
+        assertTrue("Smoothed first frame ($attackedMax) should be lower than raw ($rawMax)", attackedMax < rawMax)
+
+        analyzer.reset()
+        val afterResetSilence = analyzer.analyze(ShortArray(2048), 2048, interpolate = true)
+        assertTrue(afterResetSilence.waveformBars.all { it == 0f })
+    }
+
+    @Test
+    fun floatingControlHelpers_radialOffsetsFaceInward() {
+        val radius = 64f
+        val rightOffsets = FloatingControlManager.computeRadialOffsets(isRightSide = true, radiusPx = radius)
+        val leftOffsets = FloatingControlManager.computeRadialOffsets(isRightSide = false, radiusPx = radius)
+
+        assertEquals(4, rightOffsets.size)
+        assertEquals(4, leftOffsets.size)
+
+        rightOffsets.forEach { (dx, dy) ->
+            assertTrue("Right-side button should face inward (dx < 0), got $dx", dx < 0f)
+            assertEquals(radius.toDouble(), hypot(dx.toDouble(), dy.toDouble()), 0.5)
+        }
+        leftOffsets.forEach { (dx, dy) ->
+            assertTrue("Left-side button should face inward (dx > 0), got $dx", dx > 0f)
+            assertEquals(radius.toDouble(), hypot(dx.toDouble(), dy.toDouble()), 0.5)
+        }
+    }
+
+    @Test
+    fun floatingControlHelpers_clampBubblePositionStaysWithinBounds() {
+        val topLeft = FloatingControlManager.clampBubblePosition(
+            x = -50,
+            y = -20,
+            bubbleSizePx = 100,
+            screenWidthPx = 1080,
+            screenHeightPx = 2400,
+            marginPx = 16,
+            topInsetPx = 72
+        )
+        assertEquals(16 to 72, topLeft)
+
+        val bottomRight = FloatingControlManager.clampBubblePosition(
+            x = 2000,
+            y = 3000,
+            bubbleSizePx = 100,
+            screenWidthPx = 1080,
+            screenHeightPx = 2400,
+            marginPx = 16,
+            topInsetPx = 72
+        )
+        assertEquals(964 to 2284, bottomRight)
+
+        val inside = FloatingControlManager.clampBubblePosition(
+            x = 400,
+            y = 900,
+            bubbleSizePx = 100,
+            screenWidthPx = 1080,
+            screenHeightPx = 2400,
+            marginPx = 16,
+            topInsetPx = 72
+        )
+        assertEquals(400 to 900, inside)
+    }
+
+    @Test
+    fun floatingControlHelpers_dragDetectionRespectsTouchSlop() {
+        assertFalse(FloatingControlManager.isDragGesture(dx = 0f, dy = 0f, touchSlop = 16))
+        assertFalse(FloatingControlManager.isDragGesture(dx = 9f, dy = 10f, touchSlop = 16)) // ~13.45 <= 16
+        assertTrue(FloatingControlManager.isDragGesture(dx = 12f, dy = 12f, touchSlop = 16)) // ~16.97 > 16
+        assertTrue(FloatingControlManager.isDragGesture(dx = -20f, dy = 0f, touchSlop = 16))
+    }
+
+    @Test
+    fun floatingControlHelpers_radialButtonsDoNotOverlap() {
+        val radius = FloatingControlManager.RADIAL_RADIUS_DP.toFloat()
+        val hitDiameter = FloatingControlManager.ACTION_BTN_HIT_SIZE_DP.toDouble()
+        val right = FloatingControlManager.computeRadialOffsets(isRightSide = true, radiusPx = radius)
+        val left = FloatingControlManager.computeRadialOffsets(isRightSide = false, radiusPx = radius)
+
+        listOf(right, left).forEach { offsets ->
+            for (i in offsets.indices) {
+                for (j in i + 1 until offsets.size) {
+                    val dist = hypot(
+                        (offsets[i].first - offsets[j].first).toDouble(),
+                        (offsets[i].second - offsets[j].second).toDouble()
+                    )
+                    assertTrue(
+                        "Adjacent radial buttons ($i, $j) overlap: dist=$dist < hitDiameter=$hitDiameter",
+                        dist >= hitDiameter + 4.0
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun floatingControlHelpers_bubbleAndWaveformDockIndependentlyWithinSafeBounds() {
+        val bounds = FloatingControlManager.SafeBounds(left = 24, top = 88, right = 1056, bottom = 2320)
+        val margin = 16
+
+        // Bubble always docks to nearest horizontal edge respecting cutout/system-bar insets
+        val bubbleLeft = FloatingControlManager.computeBubbleDockTarget(
+            x = 260, y = 40, viewWidthPx = 104, viewHeightPx = 104, bounds = bounds, marginPx = margin
+        )
+        assertEquals(24 + margin, bubbleLeft.first)
+        assertEquals(88 + margin, bubbleLeft.second)
+
+        val bubbleRight = FloatingControlManager.computeBubbleDockTarget(
+            x = 760, y = 2400, viewWidthPx = 104, viewHeightPx = 104, bounds = bounds, marginPx = margin
+        )
+        assertEquals(1056 - 104 - margin, bubbleRight.first)
+        assertEquals(2320 - 104 - margin, bubbleRight.second)
+
+        // Waveform docks when near an edge and stays put when centered away from edges
+        val waveNearTopRight = FloatingControlManager.computeWaveformDockTarget(
+            x = 630, y = 130, viewWidthPx = 380, viewHeightPx = 120,
+            bounds = bounds, marginPx = margin, dockThresholdPx = 96
+        )
+        assertEquals(1056 - 380 - margin, waveNearTopRight.first)
+        assertEquals(88 + margin, waveNearTopRight.second)
+
+        val waveCentered = FloatingControlManager.computeWaveformDockTarget(
+            x = 340, y = 900, viewWidthPx = 380, viewHeightPx = 120,
+            bounds = bounds, marginPx = margin, dockThresholdPx = 96
+        )
+        assertEquals(340 to 900, waveCentered)
+    }
+
+    @Test
+    fun recordingSnapshot_decouplesLiveCapturePreviewFromRecordingState() {
+        val preview = RecordingSnapshot(
+            state = RecordingState.IDLE,
+            isCaptureActive = true,
+            isFloatingWaveformVisible = true
+        )
+        assertTrue(preview.isCaptureActive)
+        assertFalse(preview.isRecordingActive)
+        assertFalse(preview.isRecordingPaused)
+        assertTrue(preview.isFloatingWaveformVisible)
+
+        val recording = preview.copy(state = RecordingState.RECORDING)
+        assertTrue(recording.isCaptureActive)
+        assertTrue(recording.isRecordingActive)
+        assertFalse(recording.isRecordingPaused)
+
+        val paused = recording.copy(state = RecordingState.PAUSED)
+        assertTrue(paused.isCaptureActive)
+        assertFalse(paused.isRecordingActive)
+        assertTrue(paused.isRecordingPaused)
+    }
+
+    @Test
+    fun mainWaveformDefaults_areProminentAndLargerThanFloatingPill() {
+        assertTrue(
+            "Main waveform default height (${MainWaveformDefaults.DEFAULT_HEIGHT}) should be >= 120 dp",
+            MainWaveformDefaults.DEFAULT_HEIGHT.value >= 120f
+        )
+        assertTrue(
+            "Main waveform default height should exceed compact floating waveform (60 dp)",
+            MainWaveformDefaults.DEFAULT_HEIGHT.value > 75f
+        )
     }
 }
