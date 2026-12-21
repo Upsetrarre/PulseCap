@@ -34,7 +34,7 @@ android {
       storeFile = file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD")
       keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      keyPassword = System.getenv("STORE_PASSWORD")
     }
     create("debugConfig") {
       val keystorePath = System.getenv("KEYSTORE_PATH")
