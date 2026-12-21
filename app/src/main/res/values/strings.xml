@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">PulseCap</string>
+    <string name="notification_channel_name">Recording Service</string>
+    <string name="notification_channel_description">Ongoing status and quick controls for internal audio recording sessions.</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_start">Start</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_logs">Open application logs</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_play">Play recording</string>
+    <string name="cd_pause">Pause playback</string>
+    <string name="cd_share">Share recording</string>
+    <string name="cd_export">Export recording</string>
+    <string name="cd_rename">Rename recording</string>
+    <string name="cd_delete">Delete recording</string>
+</resources>

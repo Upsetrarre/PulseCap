@@ -1,0 +1,340 @@
+package com.recordingaudio.saz.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.recordingaudio.saz.PulseCapApplication
+import com.recordingaudio.saz.model.AnimationPreset
+import com.recordingaudio.saz.model.AudioQualityPreset
+import com.recordingaudio.saz.model.BackgroundTemplate
+import com.recordingaudio.saz.model.CodecCapability
+import com.recordingaudio.saz.model.LogEntity
+import com.recordingaudio.saz.model.LogSeverity
+import com.recordingaudio.saz.model.PermissionItemStatus
+import com.recordingaudio.saz.model.PlaybackState
+import com.recordingaudio.saz.model.RecordingEntity
+import com.recordingaudio.saz.model.RecordingSnapshot
+import com.recordingaudio.saz.model.RecordingState
+import com.recordingaudio.saz.model.ScalePreset
+import com.recordingaudio.saz.model.UserSettings
+import com.recordingaudio.saz.service.AudioRecordingService
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface AppScreen {
+    data object Home : AppScreen
+    data object Settings : AppScreen
+    data object Permissions : AppScreen
+    data object Logs : AppScreen
+    data object About : AppScreen
+}
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as PulseCapApplication
+
+    val recordingSnapshot: StateFlow<RecordingSnapshot> = AudioRecordingService.snapshot
+    val playbackState: StateFlow<PlaybackState> = app.playbackManager.state
+
+    val settings: StateFlow<UserSettings> = app.settingsRepository.settings.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = UserSettings()
+    )
+
+    val recordings: StateFlow<List<RecordingEntity>> = app.recordingRepository.recordings.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val logs: StateFlow<List<LogEntity>> = app.logManager.logs.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val logLocationDisplay: String = app.logManager.displayLogLocation
+    val recordingFolderDisplay: String = app.fileManager.displayFolderPath
+
+    private val _currentScreen = MutableStateFlow<AppScreen>(AppScreen.Home)
+    val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
+
+    private val _codecCapabilities = MutableStateFlow<List<CodecCapability>>(emptyList())
+    val codecCapabilities: StateFlow<List<CodecCapability>> = _codecCapabilities.asStateFlow()
+
+    private val _permissions = MutableStateFlow<List<PermissionItemStatus>>(emptyList())
+    val permissions: StateFlow<List<PermissionItemStatus>> = _permissions.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    init {
+        refreshCodecCapabilities()
+        refreshPermissions()
+    }
+
+    fun navigateTo(screen: AppScreen) {
+        _currentScreen.value = screen
+        if (screen == AppScreen.Permissions) {
+            refreshPermissions()
+        } else if (screen == AppScreen.Settings) {
+            refreshCodecCapabilities()
+        }
+    }
+
+    fun navigateBack() {
+        _currentScreen.value = when (_currentScreen.value) {
+            AppScreen.Permissions -> AppScreen.Settings
+            AppScreen.Home -> AppScreen.Home
+            else -> AppScreen.Home
+        }
+    }
+
+    fun refreshCodecCapabilities() {
+        _codecCapabilities.value = app.encoderManager.probeCapabilities()
+    }
+
+    fun refreshPermissions() {
+        _permissions.value = app.permissionManager.inspectAll()
+    }
+
+    fun openPermissionSettings(permissionId: String) {
+        app.logManager.log(LogSeverity.INFO, "Permissions", "Opening system settings for $permissionId")
+        app.permissionManager.openSettingsFor(permissionId)
+    }
+
+    fun isRecordAudioGranted(): Boolean = app.permissionManager.isRecordAudioGranted()
+    fun isOverlayGranted(): Boolean = app.permissionManager.isOverlayGranted()
+    fun isFileAccessible(uriString: String): Boolean = app.fileManager.existsAndAccessible(uriString)
+
+    fun startRecording(resultCode: Int, dataIntent: Intent, preset: AudioQualityPreset) {
+        val intent = Intent(app, AudioRecordingService::class.java).apply {
+            action = AudioRecordingService.ACTION_START
+            putExtra(AudioRecordingService.EXTRA_RESULT_CODE, resultCode)
+            putExtra(AudioRecordingService.EXTRA_DATA_INTENT, dataIntent)
+            putExtra(AudioRecordingService.EXTRA_PRESET, preset.name)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                app.startForegroundService(intent)
+            } else {
+                app.startService(intent)
+            }
+        } catch (e: Exception) {
+            app.logManager.logException("Service", "Failed to start AudioRecordingService", e)
+            _toastMessage.value = "Could not start service: ${e.message}"
+        }
+    }
+
+    fun pauseRecording() = sendServiceAction(AudioRecordingService.ACTION_PAUSE)
+    fun resumeRecording() = sendServiceAction(AudioRecordingService.ACTION_RESUME)
+    fun stopRecording() = sendServiceAction(AudioRecordingService.ACTION_STOP)
+
+    private fun sendServiceAction(action: String) {
+        runCatching {
+            app.startService(Intent(app, AudioRecordingService::class.java).apply { this.action = action })
+        }.onFailure { err ->
+            app.logManager.logException("Service", "Failed sending action $action", err)
+        }
+    }
+
+    fun dismissRecordingBanner() {
+        AudioRecordingService.clearTransientBanner()
+    }
+
+    fun togglePlayPause(recording: RecordingEntity) {
+        if (!app.fileManager.existsAndAccessible(recording.uriString)) {
+            app.logManager.log(LogSeverity.WARN, "Playback", "File missing or inaccessible: ${recording.fileName}")
+            _toastMessage.value = "File missing or inaccessible: ${recording.fileName}"
+            return
+        }
+        app.playbackManager.togglePlayPause(recording)
+    }
+
+    fun seekPlayback(positionMs: Long) = app.playbackManager.seekTo(positionMs)
+    fun stopPlayback() = app.playbackManager.stop()
+
+    fun renameRecording(recording: RecordingEntity, newBaseName: String) {
+        viewModelScope.launch {
+            app.fileManager.renameRecording(recording, newBaseName)
+                .onSuccess { (newName, newUri) ->
+                    app.recordingRepository.rename(recording, newName, newUri)
+                    app.logManager.log(LogSeverity.INFO, "Storage", "Renamed to $newName")
+                    _toastMessage.value = "Renamed to $newName"
+                }
+                .onFailure { err ->
+                    app.logManager.logException("Storage", "Rename failed", err)
+                    _toastMessage.value = err.message ?: "Rename failed"
+                }
+        }
+    }
+
+    fun deleteRecording(recording: RecordingEntity) {
+        viewModelScope.launch {
+            if (playbackState.value.activeRecordingId == recording.id) {
+                app.playbackManager.stop()
+            }
+            app.fileManager.deleteRecording(recording)
+                .onSuccess {
+                    app.recordingRepository.deleteById(recording.id)
+                    _toastMessage.value = "Deleted ${recording.fileName}"
+                }
+                .onFailure { err ->
+                    app.logManager.logException("Storage", "Delete failed", err)
+                    _toastMessage.value = err.message ?: "Delete failed"
+                }
+        }
+    }
+
+    fun exportRecording(recording: RecordingEntity, destinationUri: Uri) {
+        viewModelScope.launch {
+            app.fileManager.exportRecordingToUri(recording, destinationUri)
+                .onSuccess { _toastMessage.value = "Exported ${recording.fileName}" }
+                .onFailure { err ->
+                    app.logManager.logException("Storage", "Export failed", err)
+                    _toastMessage.value = err.message ?: "Export failed"
+                }
+        }
+    }
+
+    fun createShareIntent(recording: RecordingEntity): Intent = app.fileManager.createShareIntent(recording)
+
+    // --- Settings mutations ---
+    fun setBackgroundTemplate(template: BackgroundTemplate) {
+        viewModelScope.launch { app.settingsRepository.setBackgroundTemplate(template) }
+    }
+
+    fun importCustomBackground(uri: Uri) {
+        viewModelScope.launch {
+            app.settingsRepository.importCustomBackground(uri)
+                .onSuccess {
+                    app.logManager.log(LogSeverity.INFO, "Settings", "Custom background image imported")
+                    _toastMessage.value = "Custom background applied"
+                }
+                .onFailure { err ->
+                    app.logManager.logException("Settings", "Background import failed", err)
+                    _toastMessage.value = err.message ?: "Could not import image"
+                }
+        }
+    }
+
+    fun removeCustomBackground() {
+        viewModelScope.launch {
+            app.settingsRepository.removeCustomBackground()
+            _toastMessage.value = "Custom background removed"
+        }
+    }
+
+    fun setBackgroundBlur(percent: Int) {
+        viewModelScope.launch { app.settingsRepository.setBackgroundBlur(percent) }
+    }
+
+    fun setAnimationPreset(preset: AnimationPreset) {
+        viewModelScope.launch {
+            app.settingsRepository.setAnimationPreset(preset)
+            notifyServicePreferences(preset.waveformIntervalMs, settings.value.lowPerformanceVisualizer)
+        }
+    }
+
+    fun setLowPerformanceVisualizer(enabled: Boolean) {
+        viewModelScope.launch {
+            app.settingsRepository.setLowPerformanceVisualizer(enabled)
+            notifyServicePreferences(settings.value.animationPreset.waveformIntervalMs, enabled)
+            app.logManager.log(LogSeverity.INFO, "Settings", "Low-performance visualizer set to $enabled")
+        }
+    }
+
+    private fun notifyServicePreferences(intervalMs: Long, lowPerf: Boolean) {
+        if (recordingSnapshot.value.state != RecordingState.IDLE) {
+            runCatching {
+                app.startService(
+                    Intent(app, AudioRecordingService::class.java).apply {
+                        action = AudioRecordingService.ACTION_UPDATE_PREFERENCES
+                        putExtra(AudioRecordingService.EXTRA_INTERVAL_MS, intervalMs)
+                        putExtra(AudioRecordingService.EXTRA_LOW_PERF, lowPerf)
+                    }
+                )
+            }
+        }
+    }
+
+    fun setAudioQualityPreset(preset: AudioQualityPreset) {
+        val cap = _codecCapabilities.value.firstOrNull { it.preset == preset }
+        if (cap != null && !cap.isSupported) {
+            _toastMessage.value = cap.note
+            return
+        }
+        viewModelScope.launch {
+            app.settingsRepository.setAudioQualityPreset(preset)
+            app.logManager.log(LogSeverity.INFO, "Settings", "Audio quality set to ${preset.label} (${preset.codecLabel})")
+        }
+    }
+
+    fun applyScalePreset(preset: ScalePreset) {
+        viewModelScope.launch { app.settingsRepository.applyScalePreset(preset) }
+    }
+
+    fun setCustomScales(appIcon: Float, audioIcon: Float, font: Float, ui: Float) {
+        viewModelScope.launch { app.settingsRepository.setCustomScales(appIcon, audioIcon, font, ui) }
+    }
+
+    fun setFloatingControlsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            if (enabled && !app.permissionManager.isOverlayGranted()) {
+                _toastMessage.value = "Grant 'Display over other apps' first."
+                app.logManager.log(LogSeverity.WARN, "Overlay", "User attempted enabling overlay without permission")
+                return@launch
+            }
+            app.settingsRepository.setFloatingControlsEnabled(enabled)
+            sendServiceAction(
+                if (enabled) AudioRecordingService.ACTION_SHOW_OVERLAY else AudioRecordingService.ACTION_HIDE_OVERLAY
+            )
+        }
+    }
+
+    fun syncOverlayIfEnabled() {
+        if (settings.value.floatingControlsEnabled && app.permissionManager.isOverlayGranted()) {
+            sendServiceAction(AudioRecordingService.ACTION_SHOW_OVERLAY)
+        }
+    }
+
+    // --- Logging actions ---
+    suspend fun getLogsPlainText(): String = app.logManager.buildPlainText()
+    suspend fun getLogsCsv(): String = app.logManager.buildCsv()
+
+    fun saveLogSnapshotToDocuments() {
+        viewModelScope.launch {
+            app.logManager.writeExportSnapshotToDocuments()
+                .onSuccess {
+                    app.logManager.log(LogSeverity.INFO, "Logs", "Exported CSV snapshot to $logLocationDisplay")
+                    _toastMessage.value = "Saved CSV to $logLocationDisplay"
+                }
+                .onFailure { err ->
+                    app.logManager.logException("Logs", "Failed exporting CSV to Documents", err)
+                    _toastMessage.value = err.message ?: "Export failed"
+                }
+        }
+    }
+
+    fun clearLogs() {
+        viewModelScope.launch {
+            app.logManager.clearAll()
+            _toastMessage.value = "Local logs cleared"
+        }
+    }
+
+    fun logEvent(severity: LogSeverity, component: String, message: String) {
+        app.logManager.log(severity, component, message)
+    }
+
+    fun consumeToast() {
+        _toastMessage.value = null
+    }
+}

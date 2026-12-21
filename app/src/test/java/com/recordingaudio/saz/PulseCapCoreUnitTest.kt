@@ -1,0 +1,313 @@
+package com.recordingaudio.saz
+
+import com.recordingaudio.saz.audio.AudioEncoderManager
+import com.recordingaudio.saz.audio.AudioSignalAnalyzer
+import com.recordingaudio.saz.audio.FlacStreamEncoder
+import com.recordingaudio.saz.audio.Mp3StreamEncoder
+import com.recordingaudio.saz.audio.PureFlacWriter
+import com.recordingaudio.saz.logging.LogManager
+import com.recordingaudio.saz.model.AudioQualityPreset
+import com.recordingaudio.saz.model.CaptureSignalState
+import com.recordingaudio.saz.model.LogEntity
+import com.recordingaudio.saz.model.RecordingState
+import com.recordingaudio.saz.storage.RecordingFileManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+
+class PulseCapCoreUnitTest {
+
+    private fun generateStereoSine(freqHz: Double, sampleRate: Int, frames: Int, amplitude: Double): ShortArray {
+        val pcm = ShortArray(frames * 2)
+        for (i in 0 until frames) {
+            val s = (sin(2.0 * PI * freqHz * i / sampleRate) * amplitude * 32767.0).toInt().toShort()
+            pcm[i * 2] = s
+            pcm[i * 2 + 1] = s
+        }
+        return pcm
+    }
+
+    @Test
+    fun qualityPresets_accuratelyDistinguishLosslessAndLossy() {
+        assertTrue(AudioQualityPreset.LOSSLESS.isLossless)
+        assertEquals("FLAC", AudioQualityPreset.LOSSLESS.codecLabel)
+
+        assertFalse(AudioQualityPreset.HIGH.isLossless)
+        assertEquals("MP3", AudioQualityPreset.HIGH.codecLabel)
+        assertEquals(320, AudioQualityPreset.HIGH.bitrateKbps)
+
+        assertFalse(AudioQualityPreset.SAVE_STORAGE.isLossless)
+        assertEquals("Opus", AudioQualityPreset.SAVE_STORAGE.codecLabel)
+        assertEquals(96, AudioQualityPreset.SAVE_STORAGE.bitrateKbps)
+    }
+
+    @Test
+    fun stateMachine_enforcesValidLifecycleAndBlocksDuplicates() {
+        assertTrue(RecordingState.canTransition(RecordingState.IDLE, RecordingState.STARTING))
+        assertTrue(RecordingState.canTransition(RecordingState.STARTING, RecordingState.RECORDING))
+        assertTrue(RecordingState.canTransition(RecordingState.RECORDING, RecordingState.PAUSED))
+        assertTrue(RecordingState.canTransition(RecordingState.PAUSED, RecordingState.RECORDING))
+        assertTrue(RecordingState.canTransition(RecordingState.RECORDING, RecordingState.STOPPING))
+        assertTrue(RecordingState.canTransition(RecordingState.PAUSED, RecordingState.STOPPING))
+        assertTrue(RecordingState.canTransition(RecordingState.STOPPING, RecordingState.IDLE))
+
+        // Invalid / duplicate transitions must be rejected
+        assertFalse(RecordingState.canTransition(RecordingState.RECORDING, RecordingState.STARTING))
+        assertFalse(RecordingState.canTransition(RecordingState.PAUSED, RecordingState.STARTING))
+        assertFalse(RecordingState.canTransition(RecordingState.IDLE, RecordingState.PAUSED))
+        assertFalse(RecordingState.canTransition(RecordingState.IDLE, RecordingState.RECORDING))
+        assertFalse(RecordingState.canTransition(RecordingState.STOPPING, RecordingState.RECORDING))
+    }
+
+    @Test
+    fun pcm16Parser_decodesLittleEndianSignedSamples() {
+        val bytes = byteArrayOf(
+            0x00, 0x00,             // 0
+            0x01, 0x00,             // 1
+            0xFF.toByte(), 0xFF.toByte(), // -1
+            0x00, 0x40,             // 16384
+            0x00, 0x80.toByte()     // -32768
+        )
+        val shorts = AudioSignalAnalyzer.parseLittleEndianPcm16(bytes, bytes.size)
+        assertEquals(5, shorts.size)
+        assertEquals(0.toShort(), shorts[0])
+        assertEquals(1.toShort(), shorts[1])
+        assertEquals((-1).toShort(), shorts[2])
+        assertEquals(16384.toShort(), shorts[3])
+        assertEquals((-32768).toShort(), shorts[4])
+    }
+
+    @Test
+    fun signalAnalyzer_distinguishesNoDataSilenceAndAudioDetected() {
+        val analyzer = AudioSignalAnalyzer(sampleRate = 48000, channels = 2, barCount = 32, fftSize = 1024)
+
+        // 1. Zero samples => NO_DATA (never SILENCE)
+        val noData = analyzer.analyze(ShortArray(0), 0, interpolate = false)
+        assertEquals(CaptureSignalState.NO_DATA, noData.signalState)
+        assertFalse(noData.isZeroFilled)
+        assertFalse(noData.isSilent)
+        assertEquals(0L, noData.sampleCount.toLong())
+        assertTrue(noData.spectrumBars.all { it == 0f })
+
+        // 2. Zero-filled PCM buffer => SILENCE (never NO_DATA)
+        val silenceBuf = ShortArray(2048)
+        val silence = analyzer.analyze(silenceBuf, silenceBuf.size, interpolate = false)
+        assertEquals(CaptureSignalState.SILENCE, silence.signalState)
+        assertTrue(silence.isZeroFilled)
+        assertTrue(silence.isSilent)
+        assertEquals(0f, silence.rms, 0.0001f)
+        assertEquals(0f, silence.peak, 0.0001f)
+        assertEquals(AudioSignalAnalyzer.MIN_DB, silence.rmsDb, 0.01f)
+        assertTrue(silence.spectrumBars.all { it == 0f })
+
+        // 3. 440 Hz tone at 0.5 amplitude => AUDIO_DETECTED
+        val tone440 = generateStereoSine(440.0, 48000, 1024, 0.5)
+        val detected = analyzer.analyze(tone440, tone440.size, interpolate = false)
+        assertEquals(CaptureSignalState.AUDIO_DETECTED, detected.signalState)
+        assertFalse(detected.isZeroFilled)
+        assertFalse(detected.isSilent)
+        // Theoretical RMS of sine wave with amplitude A is A / sqrt(2) ≈ 0.3536 (-9.03 dBFS)
+        assertEquals(0.3536f, detected.rms, 0.02f)
+        assertEquals(0.5f, detected.peak, 0.01f)
+        assertTrue("Expected RMS dBFS near -9 dB, got ${detected.rmsDb}", detected.rmsDb in -10.5f..-7.5f)
+        assertTrue("Expected non-zero spectrum energy", detected.spectrumBars.any { it > 0.2f })
+    }
+
+    @Test
+    fun signalAnalyzer_fftDetects440HzAnd2000HzSweepShift() {
+        val analyzer = AudioSignalAnalyzer(sampleRate = 48000, channels = 2, barCount = 32, fftSize = 1024)
+        val binResolution = 48000f / 1024f // ~46.875 Hz
+
+        val lowTone = generateStereoSine(440.0, 48000, 1024, 0.6)
+        val lowRes = analyzer.analyze(lowTone, lowTone.size, interpolate = false)
+        assertTrue(
+            "Expected 440 Hz dominant frequency within 1 bin (~47 Hz), got ${lowRes.dominantFrequencyHz}",
+            abs(lowRes.dominantFrequencyHz - 440f) <= binResolution
+        )
+        val lowPeakBar = lowRes.spectrumBars.indices.maxByOrNull { lowRes.spectrumBars[it] } ?: -1
+
+        val highTone = generateStereoSine(2000.0, 48000, 1024, 0.6)
+        val highRes = analyzer.analyze(highTone, highTone.size, interpolate = false)
+        assertTrue(
+            "Expected 2000 Hz dominant frequency within 1 bin (~47 Hz), got ${highRes.dominantFrequencyHz}",
+            abs(highRes.dominantFrequencyHz - 2000f) <= binResolution
+        )
+        val highPeakBar = highRes.spectrumBars.indices.maxByOrNull { highRes.spectrumBars[it] } ?: -1
+
+        assertTrue(
+            "Spectrum peak bar should move higher from 440 Hz ($lowPeakBar) to 2000 Hz ($highPeakBar)",
+            highPeakBar > lowPeakBar
+        )
+    }
+
+    @Test
+    fun signalAnalyzer_resetAndLowPerfNoInterpolationBehaveCleanly() {
+        val analyzer = AudioSignalAnalyzer(sampleRate = 48000, channels = 2, barCount = 32, fftSize = 1024)
+        val tone = generateStereoSine(1000.0, 48000, 1024, 0.7)
+
+        // With interpolation enabled, first frame scales by ATTACK_FACTOR (0.65)
+        val interpFirst = analyzer.analyze(tone, tone.size, interpolate = true)
+        val maxInterp = interpFirst.spectrumBars.maxOrNull() ?: 0f
+
+        analyzer.reset()
+        // Without interpolation (low-perf / immediate snapshot), peak bar reflects full raw magnitude
+        val rawFirst = analyzer.analyze(tone, tone.size, interpolate = false)
+        val maxRaw = rawFirst.spectrumBars.maxOrNull() ?: 0f
+        assertTrue("Uninterpolated peak ($maxRaw) should exceed attacked first frame ($maxInterp)", maxRaw > maxInterp)
+
+        // After reset + silence, all bars must return strictly to 0f (no ghost animation)
+        analyzer.reset()
+        val zeroed = analyzer.analyze(ShortArray(2048), 2048, interpolate = true)
+        assertTrue(zeroed.spectrumBars.all { it == 0f })
+    }
+
+    @Test
+    fun flacStreamEncoder_tracksInputAndOutputBytesAndProducesValidHeader() {
+        val temp = File.createTempFile("pulsecap_test_", ".flac")
+        try {
+            val sampleRate = 48000
+            val channels = 2
+            val frames = 2400
+            val pcm = generateStereoSine(440.0, sampleRate, frames, 0.5)
+
+            val encoder = FlacStreamEncoder(temp, sampleRate, channels, logManager = null)
+            encoder.open()
+            encoder.writePcm(pcm, pcm.size)
+            val stats = encoder.finalize()
+
+            val expectedInputBytes = pcm.size * 2L
+            assertEquals(expectedInputBytes, encoder.inputBytes)
+            assertEquals(expectedInputBytes, stats.inputBytes)
+            assertTrue("FLAC output bytes must be positive", stats.outputBytes > 42L)
+            assertEquals(stats.fileSizeBytes, stats.outputBytes)
+
+            val verification = AudioEncoderManager.verifyFileFormat(temp, "flac")
+            assertTrue("FLAC magic header must verify: ${verification.details}", verification.isValid)
+
+            val bytes = temp.readBytes()
+            assertEquals('f'.code.toByte(), bytes[0])
+            assertEquals('L'.code.toByte(), bytes[1])
+            assertEquals('a'.code.toByte(), bytes[2])
+            assertEquals('C'.code.toByte(), bytes[3])
+            assertEquals(0x80.toByte(), bytes[4])
+            assertEquals(34.toByte(), bytes[7])
+
+            val encodedSamples =
+                ((bytes[21].toLong() and 0x0FL) shl 32) or
+                    ((bytes[22].toLong() and 0xFFL) shl 24) or
+                    ((bytes[23].toLong() and 0xFFL) shl 16) or
+                    ((bytes[24].toLong() and 0xFFL) shl 8) or
+                    (bytes[25].toLong() and 0xFFL)
+            assertEquals(frames.toLong(), encodedSamples)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    @Test
+    fun pureFlacWriter_liveBytesWrittenIncreasesDuringWrite() {
+        val temp = File.createTempFile("pulsecap_writer_", ".flac")
+        try {
+            val pcm = generateStereoSine(880.0, 48000, 4096, 0.4)
+            val writer = PureFlacWriter(temp, sampleRate = 48000, channels = 2)
+            writer.open()
+            val afterHeader = writer.bytesWritten
+            assertTrue(afterHeader >= 42L)
+            writer.writeInterleavedPcm(pcm, pcm.size)
+            val afterFrame = writer.bytesWritten
+            assertTrue("bytesWritten should grow after writing PCM frames", afterFrame > afterHeader)
+            val finalSize = writer.finish()
+            assertEquals(finalSize, writer.bytesWritten)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    @Test
+    fun mp3StreamEncoder_tracksInputOutputBytesAndProducesValidMpegFrames() {
+        val temp = File.createTempFile("pulsecap_test_", ".mp3")
+        try {
+            val sampleRate = 48000
+            val channels = 2
+            val frames = 4800
+            val pcm = generateStereoSine(440.0, sampleRate, frames, 0.5)
+
+            val encoder = Mp3StreamEncoder(
+                outputFile = temp,
+                sampleRate = sampleRate,
+                channels = channels,
+                bitrateKbps = 320,
+                logManager = null
+            )
+            encoder.open()
+            encoder.writePcm(pcm, pcm.size)
+            val stats = encoder.finalize()
+
+            val expectedInputBytes = pcm.size * 2L
+            assertEquals(expectedInputBytes, encoder.inputBytes)
+            assertEquals(expectedInputBytes, stats.inputBytes)
+            assertTrue("MP3 file should be non-empty", stats.fileSizeBytes > 100L)
+            assertEquals(stats.fileSizeBytes, stats.outputBytes)
+            val verification = AudioEncoderManager.verifyFileFormat(temp, "mp3")
+            assertTrue("MP3 frame sync header must verify: ${verification.details}", verification.isValid)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    @Test
+    fun formatVerifier_rejectsMismatchedExtension() {
+        val fakeMp3 = File.createTempFile("fake_", ".mp3")
+        try {
+            fakeMp3.writeText("NOT_AN_MP3_FILE_JUST_TEXT")
+            val result = AudioEncoderManager.verifyFileFormat(fakeMp3, "mp3")
+            assertFalse(result.isValid)
+        } finally {
+            fakeMp3.delete()
+        }
+    }
+
+    @Test
+    fun rmsCalculator_distinguishesSilenceFromSignal() {
+        val analyzer = AudioSignalAnalyzer(sampleRate = 48000, channels = 2, barCount = 32, fftSize = 1024)
+        val silence = ShortArray(256)
+        val silenceResult = analyzer.analyze(silence, silence.size, interpolate = false)
+        assertEquals(0f, silenceResult.rms, 0.0001f)
+        assertEquals(0f, silenceResult.peak, 0.0001f)
+
+        val tone = ShortArray(256) { 16384 }
+        val signalResult = analyzer.analyze(tone, tone.size, interpolate = false)
+        assertEquals(0.5f, signalResult.rms, 0.01f)
+        assertEquals(0.5f, signalResult.peak, 0.01f)
+        assertTrue("Expected AUDIO_DETECTED, got ${signalResult.signalState}", signalResult.signalState == CaptureSignalState.AUDIO_DETECTED)
+    }
+
+    @Test
+    fun logCsvFormatter_properlyEscapesSpecialCharacters() {
+        val entries = listOf(
+            LogEntity(
+                id = 1,
+                timestampMs = 1700000000000L,
+                severity = "INFO",
+                component = "Encoder",
+                message = "Initialized \"FLAC\", 48kHz\nReady"
+            )
+        )
+        val csv = LogManager.formatLogsAsCsv(entries)
+        assertTrue(csv.startsWith("timestamp,severity,component,message\n"))
+        assertTrue(csv.contains("\"Initialized \"\"FLAC\"\", 48kHz\nReady\""))
+    }
+
+    @Test
+    fun fileManagerHelpers_formatAndSanitizeCorrectly() {
+        assertEquals("my_capture_01", RecordingFileManager.sanitizeFileBaseName("my/capture:01"))
+        assertEquals("00:05", RecordingFileManager.formatDuration(5_400L))
+        assertEquals("01:02:03", RecordingFileManager.formatDuration((3600 + 120 + 3) * 1000L))
+        assertEquals("2.00 MB", RecordingFileManager.formatFileSize(2L * 1024L * 1024L))
+    }
+}
