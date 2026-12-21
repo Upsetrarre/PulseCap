@@ -117,11 +117,13 @@ private fun PulseCapRoot(
     var pendingExportRecording by remember { mutableStateOf<RecordingEntity?>(null) }
     var waitingForRecordAudioThenCapture by remember { mutableStateOf(false) }
     var pendingStartRecordingAfterConsent by remember { mutableStateOf(false) }
+    var isLaunchingProjectionConsent by remember { mutableStateOf(false) }
 
     // MediaProjection official consent launcher
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        isLaunchingProjectionConsent = false
         val data = result.data
         val startRec = pendingStartRecordingAfterConsent
         pendingStartRecordingAfterConsent = false
@@ -142,9 +144,16 @@ private fun PulseCapRoot(
     }
 
     fun launchMediaProjectionConsent(startRecordingAfter: Boolean) {
+        if (isLaunchingProjectionConsent) return
+        isLaunchingProjectionConsent = true
+        viewModel.hasAttemptedAutoPreview = true
         pendingStartRecordingAfterConsent = startRecordingAfter
         val mgr = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+        runCatching {
+            mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+        }.onFailure {
+            isLaunchingProjectionConsent = false
+        }
     }
 
     // Refresh permissions, codec caps, overlay, and prompt once for live preview if not active
@@ -159,9 +168,10 @@ private fun PulseCapRoot(
                     !viewModel.recordingSnapshot.value.isCaptureActive &&
                     !viewModel.hasAttemptedAutoPreview &&
                     !viewModel.userDeclinedProjection &&
+                    !waitingForRecordAudioThenCapture &&
+                    !isLaunchingProjectionConsent &&
                     viewModel.isRecordAudioGranted()
                 ) {
-                    viewModel.hasAttemptedAutoPreview = true
                     launchMediaProjectionConsent(startRecordingAfter = false)
                 }
             }

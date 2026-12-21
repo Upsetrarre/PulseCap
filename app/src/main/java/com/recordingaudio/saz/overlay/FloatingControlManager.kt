@@ -70,6 +70,11 @@ class FloatingControlManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val touchSlop: Int = ViewConfiguration.get(context).scaledTouchSlop
 
+    // Master registry of EVERY view currently added to WindowManager so zero ghosts can survive
+    private val trackedWindows = LinkedHashSet<View>()
+    @Volatile
+    private var isDisposed: Boolean = false
+
     // Bubble overlay state
     private var bubbleView: LinearLayout? = null
     private var bubbleIconView: OverlayIconView? = null
@@ -78,6 +83,8 @@ class FloatingControlManager(
     private var bubbleTimerText: TextView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var bubbleSnapAnimator: ValueAnimator? = null
+    private var bubbleHasAttachedOnce: Boolean = false
+    private var isRemovingBubble: Boolean = false
     private var savedBubbleX: Int = -1
     private var savedBubbleY: Int = -1
 
@@ -95,19 +102,59 @@ class FloatingControlManager(
     private var waveformCanvasView: FloatingWaveformView? = null
     private var waveformParams: WindowManager.LayoutParams? = null
     private var waveformSnapAnimator: ValueAnimator? = null
+    private var waveformHasAttachedOnce: Boolean = false
+    private var isRemovingWaveform: Boolean = false
     private var savedWaveformX: Int = -1
     private var savedWaveformY: Int = -1
 
     private var lastSnapshot: RecordingSnapshot = RecordingSnapshot()
 
     val isShowing: Boolean
-        get() = bubbleView != null && bubbleView?.isAttachedToWindow == true
+        get() = bubbleView != null && !isDisposed
 
     val isMenuExpanded: Boolean
-        get() = isExpanded && menuView != null && menuView?.isAttachedToWindow == true
+        get() = isExpanded && menuView != null && !isDisposed
 
     val isWaveformWindowShowing: Boolean
-        get() = waveformWindowView != null && waveformWindowView?.isAttachedToWindow == true
+        get() = waveformWindowView != null && !isDisposed
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    private fun addWindowSafely(wm: WindowManager, view: View, lp: WindowManager.LayoutParams): Boolean {
+        return try {
+            wm.addView(view, lp)
+            trackedWindows.add(view)
+            true
+        } catch (e: Exception) {
+            trackedWindows.remove(view)
+            logManager.logException("Overlay", "WindowManager.addView failed", e)
+            false
+        }
+    }
+
+    private fun removeWindowSafely(view: View, label: String) {
+        trackedWindows.remove(view)
+        val wm = windowManager ?: return
+        try {
+            wm.removeViewImmediate(view)
+        } catch (_: IllegalArgumentException) {
+            // Already removed or never completed attach in WindowManager — safe to ignore
+        } catch (e: Exception) {
+            try {
+                wm.removeView(view)
+            } catch (_: IllegalArgumentException) {
+                // Safe to ignore
+            } catch (fallbackErr: Exception) {
+                logManager.logException("Overlay", "removeView($label) failed", fallbackErr)
+            }
+        }
+    }
 
     fun restoreBubblePosition(x: Int, y: Int) {
         savedBubbleX = x
@@ -124,6 +171,11 @@ class FloatingControlManager(
 
     @SuppressLint("ClickableViewAccessibility")
     fun show(snapshot: RecordingSnapshot): Boolean {
+        if (isDisposed) return false
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { show(snapshot) }
+            return Settings.canDrawOverlays(context)
+        }
         lastSnapshot = snapshot
         if (!Settings.canDrawOverlays(context)) {
             logManager.log(
@@ -140,14 +192,10 @@ class FloatingControlManager(
             return false
         }
 
-        // Prevent duplicate addView() calls when already attached
+        // Prevent duplicate addView() calls even while the initial IPC attach frame is still pending
         if (bubbleView != null) {
-            if (bubbleView?.isAttachedToWindow == true) {
-                update(snapshot)
-                return true
-            } else {
-                removeBubbleOnly()
-            }
+            update(snapshot)
+            return true
         }
 
         val bounds = safeBounds()
@@ -244,6 +292,9 @@ class FloatingControlManager(
         wrapper.addView(bubbleCircle)
         wrapper.addView(timerPill)
 
+        bubbleCircle.isClickable = true
+        bubbleCircle.isFocusable = false
+
         var downRawX = 0f
         var downRawY = 0f
         var initialX = 0
@@ -251,7 +302,7 @@ class FloatingControlManager(
         var isDragging = false
 
         bubbleCircle.setOnTouchListener { _, event ->
-            val currentLp = bubbleParams ?: return@setOnTouchListener false
+            if (isDisposed || bubbleView !== wrapper) return@setOnTouchListener false
             val currentBounds = safeBounds()
             val curH = wrapper.height.takeIf { it > 0 } ?: bubbleSizePx
             when (event.actionMasked) {
@@ -259,8 +310,8 @@ class FloatingControlManager(
                     bubbleSnapAnimator?.cancel()
                     downRawX = event.rawX
                     downRawY = event.rawY
-                    initialX = currentLp.x
-                    initialY = currentLp.y
+                    initialX = lp.x
+                    initialY = lp.y
                     isDragging = false
                     true
                 }
@@ -280,9 +331,9 @@ class FloatingControlManager(
                             bounds = currentBounds,
                             marginPx = marginPx
                         )
-                        currentLp.x = cx
-                        currentLp.y = cy
-                        runCatching { wm.updateViewLayout(wrapper, currentLp) }
+                        lp.x = cx
+                        lp.y = cy
+                        runCatching { wm.updateViewLayout(wrapper, lp) }
                     }
                     true
                 }
@@ -290,8 +341,8 @@ class FloatingControlManager(
                     if (isDragging) {
                         isDragging = false
                         val (targetX, targetY) = computeBubbleDockTarget(
-                            x = currentLp.x,
-                            y = currentLp.y,
+                            x = lp.x,
+                            y = lp.y,
                             viewWidthPx = bubbleSizePx,
                             viewHeightPx = curH,
                             bounds = currentBounds,
@@ -299,7 +350,7 @@ class FloatingControlManager(
                         )
                         animateWindowPosition(
                             view = wrapper,
-                            lp = currentLp,
+                            lp = lp,
                             targetX = targetX,
                             targetY = targetY,
                             onNewAnimator = { anim ->
@@ -325,29 +376,52 @@ class FloatingControlManager(
             }
         }
 
-        return try {
-            wm.addView(wrapper, lp)
-            bubbleView = wrapper
-            bubbleIconView = iconView
-            bubbleRingBg = ringBg
-            bubbleSignalDot = dot
-            bubbleTimerText = timerPill
-            bubbleParams = lp
-            update(snapshot)
-            logManager.log(
-                LogSeverity.INFO,
-                "Overlay",
-                "Floating bubble attached (x=${lp.x}, y=${lp.y}, canDraw=${Settings.canDrawOverlays(context)})"
-            )
-            true
-        } catch (e: Exception) {
-            logManager.logException("Overlay", "WindowManager.addView(bubble) failed", e)
+        wrapper.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                if (bubbleView === v) {
+                    bubbleHasAttachedOnce = true
+                }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                if (bubbleView === v && bubbleHasAttachedOnce && !isRemovingBubble) {
+                    logManager.log(LogSeverity.WARN, "Overlay", "Floating bubble detached by system")
+                    removeBubbleOnly()
+                }
+            }
+        })
+
+        // Assign fields BEFORE addView so synchronous callbacks never observe null state
+        bubbleHasAttachedOnce = false
+        isRemovingBubble = false
+        bubbleView = wrapper
+        bubbleIconView = iconView
+        bubbleRingBg = ringBg
+        bubbleSignalDot = dot
+        bubbleTimerText = timerPill
+        bubbleParams = lp
+
+        if (!addWindowSafely(wm, wrapper, lp)) {
             removeBubbleOnly()
-            false
+            return false
         }
+
+        updateBubbleVisuals(snapshot)
+        syncFloatingWaveform(snapshot)
+        logManager.log(
+            LogSeverity.INFO,
+            "Overlay",
+            "Floating bubble attached (x=${lp.x}, y=${lp.y}, canDraw=${Settings.canDrawOverlays(context)})"
+        )
+        return true
     }
 
     fun update(snapshot: RecordingSnapshot) {
+        if (isDisposed) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { update(snapshot) }
+            return
+        }
         lastSnapshot = snapshot
         if (!Settings.canDrawOverlays(context)) {
             if (isShowing || isWaveformWindowShowing || isExpanded) {
@@ -359,13 +433,7 @@ class FloatingControlManager(
 
         syncFloatingWaveform(snapshot)
 
-        val view = bubbleView ?: return
-        if (!view.isAttachedToWindow) {
-            logManager.log(LogSeverity.WARN, "Overlay", "Floating bubble detached unexpectedly")
-            removeBubbleOnly()
-            return
-        }
-
+        if (bubbleView == null) return
         updateBubbleVisuals(snapshot)
         if (isExpanded) {
             updateRadialMenuVisuals(snapshot)
@@ -373,6 +441,11 @@ class FloatingControlManager(
     }
 
     fun syncFloatingWaveform(snapshot: RecordingSnapshot) {
+        if (isDisposed) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { syncFloatingWaveform(snapshot) }
+            return
+        }
         lastSnapshot = snapshot
         if (!Settings.canDrawOverlays(context)) {
             removeWaveformOnly()
@@ -404,11 +477,10 @@ class FloatingControlManager(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun showWaveformWindowIfNeeded() {
+        if (isDisposed) return
         val wm = windowManager ?: return
-        if (waveformWindowView != null) {
-            if (waveformWindowView?.isAttachedToWindow == true) return
-            removeWaveformOnly()
-        }
+        // Strictly single-instance: never remove/re-add while awaiting first WindowManager attach pass
+        if (waveformWindowView != null) return
 
         val bounds = safeBounds()
         val marginPx = dp(EDGE_MARGIN_DP)
@@ -466,16 +538,19 @@ class FloatingControlManager(
         var initialY = 0
         var isDragging = false
 
+        container.isClickable = true
+        container.isFocusable = false
+
         container.setOnTouchListener { _, event ->
-            val currentLp = waveformParams ?: return@setOnTouchListener false
+            if (isDisposed || waveformWindowView !== container) return@setOnTouchListener false
             val currentBounds = safeBounds()
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     waveformSnapAnimator?.cancel()
                     downRawX = event.rawX
                     downRawY = event.rawY
-                    initialX = currentLp.x
-                    initialY = currentLp.y
+                    initialX = lp.x
+                    initialY = lp.y
                     isDragging = false
                     true
                 }
@@ -494,9 +569,9 @@ class FloatingControlManager(
                             bounds = currentBounds,
                             marginPx = marginPx
                         )
-                        currentLp.x = cx
-                        currentLp.y = cy
-                        runCatching { wm.updateViewLayout(container, currentLp) }
+                        lp.x = cx
+                        lp.y = cy
+                        runCatching { wm.updateViewLayout(container, lp) }
                     }
                     true
                 }
@@ -504,8 +579,8 @@ class FloatingControlManager(
                     if (isDragging) {
                         isDragging = false
                         val (dockX, dockY) = computeWaveformDockTarget(
-                            x = currentLp.x,
-                            y = currentLp.y,
+                            x = lp.x,
+                            y = lp.y,
                             viewWidthPx = targetWidth,
                             viewHeightPx = targetHeight,
                             bounds = currentBounds,
@@ -514,7 +589,7 @@ class FloatingControlManager(
                         )
                         animateWindowPosition(
                             view = container,
-                            lp = currentLp,
+                            lp = lp,
                             targetX = dockX,
                             targetY = dockY,
                             onNewAnimator = { anim ->
@@ -538,25 +613,41 @@ class FloatingControlManager(
             }
         }
 
-        try {
-            wm.addView(container, lp)
-            waveformWindowView = container
-            waveformParams = lp
-            waveformCanvasView = waveView
-            logManager.log(
-                LogSeverity.INFO,
-                "Overlay",
-                "Compact draggable floating waveform attached (${targetWidth}x${targetHeight}px at $startX,$startY)"
-            )
-        } catch (e: Exception) {
-            logManager.logException("Overlay", "WindowManager.addView(waveform) failed", e)
+        container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                if (waveformWindowView === v) {
+                    waveformHasAttachedOnce = true
+                }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                if (waveformWindowView === v && waveformHasAttachedOnce && !isRemovingWaveform) {
+                    logManager.log(LogSeverity.WARN, "Overlay", "Floating waveform detached by system")
+                    removeWaveformOnly()
+                }
+            }
+        })
+
+        waveformHasAttachedOnce = false
+        isRemovingWaveform = false
+        waveformWindowView = container
+        waveformParams = lp
+        waveformCanvasView = waveView
+
+        if (!addWindowSafely(wm, container, lp)) {
             removeWaveformOnly()
+            return
         }
+        logManager.log(
+            LogSeverity.INFO,
+            "Overlay",
+            "Compact draggable floating waveform attached (${targetWidth}x${targetHeight}px at $startX,$startY)"
+        )
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun expandMenu() {
-        if (isExpanded) return
+        if (isDisposed || isExpanded) return
         val wm = windowManager ?: return
         val bParams = bubbleParams ?: return
         if (!Settings.canDrawOverlays(context)) {
@@ -756,55 +847,42 @@ class FloatingControlManager(
             y = menuY
         }
 
-        try {
-            wm.addView(backdrop, backdropLp)
-            wm.addView(menuContainer, menuLp)
-            backdropView = backdrop
-            menuView = menuContainer
-            startResumeBtn = btnStartResume
-            pauseBtn = btnPause
-            stopBtn = btnStop
-            waveformBtn = btnWaveform
-            isExpanded = true
+        backdropView = backdrop
+        menuView = menuContainer
+        startResumeBtn = btnStartResume
+        pauseBtn = btnPause
+        stopBtn = btnStop
+        waveformBtn = btnWaveform
+        isExpanded = true
 
-            // Hide single collapsed bubble while radial menu replaces it visually
-            bubbleView?.visibility = View.INVISIBLE
-
-            updateRadialMenuVisuals(lastSnapshot)
-
-            val overshoot = OvershootInterpolator(1.08f)
-            actionButtons.forEachIndexed { idx, btn ->
-                btn.animate()
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .alpha(if (btn.isEnabled) 1f else 0.55f)
-                    .setStartDelay(idx * 18L)
-                    .setDuration(140L)
-                    .setInterpolator(overshoot)
-                    .start()
-            }
-        } catch (e: Exception) {
-            logManager.logException("Overlay", "Failed expanding radial floating menu", e)
+        val backdropAdded = addWindowSafely(wm, backdrop, backdropLp)
+        val menuAdded = backdropAdded && addWindowSafely(wm, menuContainer, menuLp)
+        if (!menuAdded) {
             collapseMenu()
+            return
+        }
+
+        // Hide single collapsed bubble while radial menu replaces it visually
+        bubbleView?.visibility = View.INVISIBLE
+        updateRadialMenuVisuals(lastSnapshot)
+        logManager.log(LogSeverity.INFO, "Overlay", "Radial menu opened (rightSide=$isRightSide)")
+
+        val overshoot = OvershootInterpolator(1.08f)
+        actionButtons.forEachIndexed { idx, btn ->
+            btn.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(if (btn.isEnabled) 1f else 0.55f)
+                .setStartDelay(idx * 18L)
+                .setDuration(140L)
+                .setInterpolator(overshoot)
+                .start()
         }
     }
 
     fun collapseMenu() {
-        val wm = windowManager
-        menuView?.let { mv ->
-            runCatching {
-                if (mv.isAttachedToWindow) wm?.removeViewImmediate(mv)
-            }.onFailure { err ->
-                logManager.logException("Overlay", "removeViewImmediate(menu) error", err)
-            }
-        }
-        backdropView?.let { bv ->
-            runCatching {
-                if (bv.isAttachedToWindow) wm?.removeViewImmediate(bv)
-            }.onFailure { err ->
-                logManager.logException("Overlay", "removeViewImmediate(backdrop) error", err)
-            }
-        }
+        val mv = menuView
+        val bv = backdropView
         menuView = null
         backdropView = null
         startResumeBtn = null
@@ -812,7 +890,11 @@ class FloatingControlManager(
         stopBtn = null
         waveformBtn = null
         isExpanded = false
-        bubbleView?.visibility = View.VISIBLE
+        mv?.let { removeWindowSafely(it, "menu") }
+        bv?.let { removeWindowSafely(it, "backdrop") }
+        if (!isDisposed) {
+            bubbleView?.visibility = View.VISIBLE
+        }
     }
 
     private fun updateBubbleVisuals(snapshot: RecordingSnapshot) {
@@ -945,55 +1027,74 @@ class FloatingControlManager(
     }
 
     fun hideBubbleAndMenu() {
-        bubbleSnapAnimator?.cancel()
-        bubbleSnapAnimator = null
-        collapseMenu()
-        removeBubbleOnly()
+        runOnMain {
+            bubbleSnapAnimator?.cancel()
+            bubbleSnapAnimator = null
+            collapseMenu()
+            removeBubbleOnly()
+        }
+    }
+
+    fun hideWaveformWindow() {
+        runOnMain {
+            waveformSnapAnimator?.cancel()
+            waveformSnapAnimator = null
+            removeWaveformOnly()
+        }
     }
 
     fun hideAll() {
-        bubbleSnapAnimator?.cancel()
-        bubbleSnapAnimator = null
-        waveformSnapAnimator?.cancel()
-        waveformSnapAnimator = null
-        collapseMenu()
-        removeBubbleOnly()
-        removeWaveformOnly()
+        runOnMain {
+            bubbleSnapAnimator?.cancel()
+            bubbleSnapAnimator = null
+            waveformSnapAnimator?.cancel()
+            waveformSnapAnimator = null
+            collapseMenu()
+            removeBubbleOnly()
+            removeWaveformOnly()
+            // Sweep any stray tracked window so zero orphan overlays can ever remain
+            val stray = trackedWindows.toList()
+            stray.forEach { removeWindowSafely(it, "stray") }
+            trackedWindows.clear()
+        }
     }
 
     fun hide() = hideAll()
 
+    /** Permanently tears down all overlays and ignores any late queued callbacks after service destruction. */
+    fun dispose() {
+        isDisposed = true
+        mainHandler.removeCallbacksAndMessages(null)
+        hideAll()
+    }
+
     private fun removeBubbleOnly() {
+        isRemovingBubble = true
         bubbleSnapAnimator?.cancel()
         bubbleSnapAnimator = null
-        bubbleView?.let { v ->
-            runCatching {
-                if (v.isAttachedToWindow) windowManager?.removeViewImmediate(v)
-            }.onFailure { err ->
-                logManager.logException("Overlay", "removeViewImmediate(bubble) error", err)
-            }
-        }
+        val v = bubbleView
         bubbleView = null
         bubbleIconView = null
         bubbleRingBg = null
         bubbleSignalDot = null
         bubbleTimerText = null
         bubbleParams = null
+        bubbleHasAttachedOnce = false
+        v?.let { removeWindowSafely(it, "bubble") }
+        isRemovingBubble = false
     }
 
     private fun removeWaveformOnly() {
+        isRemovingWaveform = true
         waveformSnapAnimator?.cancel()
         waveformSnapAnimator = null
-        waveformWindowView?.let { v ->
-            runCatching {
-                if (v.isAttachedToWindow) windowManager?.removeViewImmediate(v)
-            }.onFailure { err ->
-                logManager.logException("Overlay", "removeViewImmediate(waveform) error", err)
-            }
-        }
+        val v = waveformWindowView
         waveformWindowView = null
         waveformParams = null
         waveformCanvasView = null
+        waveformHasAttachedOnce = false
+        v?.let { removeWindowSafely(it, "waveform") }
+        isRemovingWaveform = false
     }
 
     private fun createOverlayParams(

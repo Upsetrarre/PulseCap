@@ -92,12 +92,14 @@ class AudioRecordingService : Service() {
     @Volatile private var recordingNonSilentBuffers: Long = 0L
 
     private var floatingControls: FloatingControlManager? = null
+    @Volatile private var isServiceDestroyed: Boolean = false
 
     private val hasLiveCaptureSession: Boolean
         get() = mediaProjection != null && app.captureManager.isInitialized && captureJob?.isActive == true
 
     override fun onCreate() {
         super.onCreate()
+        isServiceDestroyed = false
         floatingControls = FloatingControlManager(
             context = this,
             logManager = app.logManager,
@@ -115,15 +117,15 @@ class AudioRecordingService : Service() {
             lowPerfVisualizer = saved.lowPerformanceVisualizer
             activeVisualization = saved.visualization
             mainHandler.post {
+                if (isServiceDestroyed) return@post
                 floatingControls?.restoreBubblePosition(saved.bubblePosX, saved.bubblePosY)
                 floatingControls?.restoreWaveformPosition(saved.waveformPosX, saved.waveformPosY)
-                val updated = _snapshot.updateAndGetCompat {
+                _snapshot.update {
                     it.copy(
-                        isFloatingWaveformVisible = saved.floatingWaveformVisible,
+                        isFloatingWaveformVisible = saved.floatingWaveformVisible && it.isCaptureActive,
                         visualization = saved.visualization
                     )
                 }
-                floatingControls?.syncFloatingWaveform(updated)
             }
         }
         app.logManager.log(LogSeverity.INFO, "Service", "AudioRecordingService created")
@@ -194,11 +196,12 @@ class AudioRecordingService : Service() {
                     val saved = app.settingsRepository.getCurrent()
                     activeVisualization = saved.visualization
                     mainHandler.post {
+                        if (isServiceDestroyed) return@post
                         floatingControls?.restoreBubblePosition(saved.bubblePosX, saved.bubblePosY)
                         floatingControls?.restoreWaveformPosition(saved.waveformPosX, saved.waveformPosY)
                         val updated = _snapshot.updateAndGetCompat {
                             it.copy(
-                                isFloatingWaveformVisible = saved.floatingWaveformVisible,
+                                isFloatingWaveformVisible = saved.floatingWaveformVisible && it.isCaptureActive,
                                 visualization = saved.visualization
                             )
                         }
@@ -209,6 +212,7 @@ class AudioRecordingService : Service() {
             }
             ACTION_HIDE_OVERLAY -> {
                 mainHandler.post {
+                    if (isServiceDestroyed) return@post
                     floatingControls?.hideBubbleAndMenu()
                     _snapshot.update { it.copy(isOverlayVisible = false) }
                     stopSelfIfCompletelyIdle()
@@ -238,8 +242,11 @@ class AudioRecordingService : Service() {
                         smoothing = vis.spectrumSmoothing,
                         scrollDirection = vis.scrollDirection
                     )
-                    val updated = _snapshot.updateAndGetCompat { it.copy(visualization = vis) }
-                    mainHandler.post { floatingControls?.syncFloatingWaveform(updated) }
+                    _snapshot.update { it.copy(visualization = vis) }
+                    mainHandler.post {
+                        if (isServiceDestroyed) return@post
+                        floatingControls?.syncFloatingWaveform(_snapshot.value)
+                    }
                 }
             }
         }
@@ -247,9 +254,10 @@ class AudioRecordingService : Service() {
 
     private fun setFloatingWaveformVisible(visible: Boolean) {
         serviceScope.launch { app.settingsRepository.setFloatingWaveformVisible(visible) }
+        _snapshot.update { it.copy(isFloatingWaveformVisible = visible) }
         mainHandler.post {
-            val updated = _snapshot.updateAndGetCompat { it.copy(isFloatingWaveformVisible = visible) }
-            floatingControls?.update(updated)
+            if (isServiceDestroyed) return@post
+            floatingControls?.update(_snapshot.value)
             app.logManager.log(LogSeverity.INFO, "Overlay", "Floating waveform visibility set to $visible")
             stopSelfIfCompletelyIdle()
         }
@@ -374,6 +382,7 @@ class AudioRecordingService : Service() {
 
                     if (settings.floatingControlsEnabled) {
                         mainHandler.post {
+                            if (isServiceDestroyed) return@post
                             floatingControls?.restoreBubblePosition(settings.bubblePosX, settings.bubblePosY)
                             floatingControls?.restoreWaveformPosition(settings.waveformPosX, settings.waveformPosY)
                             val shown = floatingControls?.show(_snapshot.value) == true
@@ -381,6 +390,7 @@ class AudioRecordingService : Service() {
                         }
                     } else if (settings.floatingWaveformVisible) {
                         mainHandler.post {
+                            if (isServiceDestroyed) return@post
                             floatingControls?.restoreWaveformPosition(settings.waveformPosX, settings.waveformPosY)
                             floatingControls?.syncFloatingWaveform(_snapshot.value)
                         }
@@ -663,10 +673,12 @@ class AudioRecordingService : Service() {
                                     )
                                 }
                                 mainHandler.post {
+                                    if (isServiceDestroyed) return@post
+                                    val liveSnap = _snapshot.value
                                     if (floatingControls?.isWaveformWindowShowing == true ||
-                                        updatedSnap.isFloatingWaveformVisible
+                                        liveSnap.isFloatingWaveformVisible
                                     ) {
-                                        floatingControls?.syncFloatingWaveform(updatedSnap)
+                                        floatingControls?.syncFloatingWaveform(liveSnap)
                                     }
                                 }
                             }
@@ -979,7 +991,8 @@ class AudioRecordingService : Service() {
             lastError = overrideError ?: if (reason == "MediaProjection revoked") "Capture session ended by system." else null,
             lastSavedRecordingName = lastSavedName,
             isOverlayVisible = floatingControls?.isShowing == true,
-            isFloatingWaveformVisible = _snapshot.value.isFloatingWaveformVisible,
+            // Hide live waveform pill while session is stopped; persisted DataStore flag restores it on next capture
+            isFloatingWaveformVisible = false,
             isCaptureActive = false,
             visualization = activeVisualization,
             diagnostics = CaptureDiagnostics(
@@ -1000,7 +1013,11 @@ class AudioRecordingService : Service() {
             )
         )
         _snapshot.value = idleSnap
-        mainHandler.post { floatingControls?.update(idleSnap) }
+        mainHandler.post {
+            if (isServiceDestroyed) return@post
+            floatingControls?.hideWaveformWindow()
+            floatingControls?.update(idleSnap)
+        }
         stopForegroundSafely()
         app.logManager.log(LogSeverity.INFO, "Capture", "Capture session stopped ($reason)")
         stopSelfIfCompletelyIdle()
@@ -1099,13 +1116,45 @@ class AudioRecordingService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val state = _snapshot.value.state
+        if (state == RecordingState.IDLE || state == RecordingState.STOPPING) {
+            app.logManager.log(LogSeverity.INFO, "Service", "App task removed while idle; cleaning up overlays & preview")
+            isServiceDestroyed = true
+            mainHandler.removeCallbacksAndMessages(null)
+            floatingControls?.dispose()
+            cleanupAllResources(abortEncoder = true)
+            _snapshot.update {
+                it.copy(
+                    state = RecordingState.IDLE,
+                    isCaptureActive = false,
+                    isOverlayVisible = false,
+                    isFloatingWaveformVisible = false,
+                    waveformBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+                    waveformLeftBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+                    waveformRightBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+                    spectrumBars = List(activeVisualization.spectrumBarCount) { 0f }
+                )
+            }
+            stopForegroundSafely()
+            stopSelf()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         app.logManager.log(LogSeverity.INFO, "Service", "AudioRecordingService destroyed")
+        isServiceDestroyed = true
+        mainHandler.removeCallbacksAndMessages(null)
+        floatingControls?.dispose()
+        floatingControls = null
         cleanupAllResources(abortEncoder = true)
         _snapshot.update {
             it.copy(
                 state = RecordingState.IDLE,
                 isCaptureActive = false,
+                isOverlayVisible = false,
+                isFloatingWaveformVisible = false,
                 durationMs = 0L,
                 waveformBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
                 waveformLeftBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
@@ -1113,7 +1162,6 @@ class AudioRecordingService : Service() {
                 spectrumBars = List(activeVisualization.spectrumBarCount) { 0f }
             )
         }
-        floatingControls?.hide()
         stopForegroundSafely()
         serviceScope.cancel()
         super.onDestroy()

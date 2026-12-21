@@ -1,0 +1,42 @@
+timestamp,severity,component,message
+2026-12-22T06:14:21.221Z,INFO,App,"PulseCap started | pkg=com.recordingaudio.saz | SDK=37 | ABIs=arm64-v8a, armeabi-v7a, armeabi | recAudio=false | notif=false | overlay=false | batteryUnrestricted=false"
+2026-12-22T06:14:50.820Z,WARN,Permissions,RECORD_AUDIO permission result: false
+2026-12-22T06:14:52.296Z,INFO,Permissions,POST_NOTIFICATIONS permission result: true
+2026-12-22T06:14:55.984Z,INFO,Permissions,RECORD_AUDIO permission result: true
+2026-12-22T06:15:00.754Z,INFO,Projection,User granted MediaProjection consent (startRec=false)
+2026-12-22T06:15:00.763Z,INFO,Projection,User granted MediaProjection consent (startRec=false)
+2026-12-22T06:15:00.775Z,INFO,Service,AudioRecordingService created
+2026-12-22T06:15:00.818Z,INFO,Projection,MediaProjection acquired & callback registered
+2026-12-22T06:15:01.655Z,INFO,Capture,"AudioRecord initialized: state=STATE_INITIALIZED, session=80361, rate=48000Hz, ch=2, buf=76800B (min=7680B), usages=[MEDIA,GAME,UNKNOWN], source=AudioPlaybackCapture"
+2026-12-22T06:15:01.823Z,INFO,Capture,AudioRecord started: recordingState=RECORDSTATE_RECORDING
+2026-12-22T06:15:01.870Z,INFO,Capture,Live audio capture preview ACTIVE (48000Hz/2ch)
+2026-12-22T06:15:01.879Z,INFO,Service,Reusing active capture session (startRec=false)
+2026-12-22T06:15:01.890Z,INFO,Capture,"First PCM buffer received: samples=2048, bytes=4096, zeroFilled=true, state=SILENCE"
+2026-12-22T06:15:01.947Z,INFO,Capture,"Non-silent internal audio DETECTED (rms=0,0828, peak=0,8185)"
+2026-12-22T06:16:06.306Z,INFO,Settings,Custom background image imported
+2026-12-22T06:16:31.765Z,INFO,Permissions,Opening system settings for battery
+2026-12-22T06:17:40.773Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 335,112)"
+2026-12-22T06:17:40.774Z,INFO,Overlay,Floating waveform visibility set to true
+2026-12-22T06:17:40.873Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 335,112)"
+2026-12-22T06:17:40.894Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 335,112)"
+2026-12-22T06:17:40.915Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 335,112)"
+2026-12-22T06:17:40.929Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 335,112)"
+2026-12-22T06:17:46.784Z,INFO,Overlay,Floating waveform visibility set to false
+2026-12-22T06:17:46.806Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 21,436)"
+2026-12-22T06:17:49.436Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 21,436)"
+2026-12-22T06:17:49.437Z,INFO,Overlay,Floating waveform visibility set to true
+2026-12-22T06:17:49.519Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 21,436)"
+2026-12-22T06:17:49.538Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 21,436)"
+2026-12-22T06:17:49.550Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 21,436)"
+2026-12-22T06:17:53.491Z,INFO,Overlay,Floating waveform visibility set to false
+2026-12-22T06:17:53.512Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 21,640)"
+2026-12-22T06:18:04.012Z,WARN,Overlay,Floating bubble detached unexpectedly
+2026-12-22T06:18:04.012Z,INFO,Overlay,"Floating bubble attached (x=922, y=820, canDraw=true)"
+2026-12-22T06:18:07.591Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 21,640)"
+2026-12-22T06:18:07.591Z,INFO,Overlay,Floating waveform visibility set to true
+2026-12-22T06:18:10.917Z,INFO,Overlay,Floating waveform visibility set to false
+2026-12-22T06:18:11.411Z,INFO,Overlay,"Compact draggable floating waveform attached (410x158px at 21,679)"
+2026-12-22T06:18:11.411Z,INFO,Overlay,Floating waveform visibility set to true
+2026-12-22T06:21:43.061Z,INFO,Overlay,Floating waveform visibility set to true
+2026-12-22T06:21:43.094Z,INFO,Overlay,"Floating bubble attached (x=922, y=820, canDraw=true)"
+2026-12-22T06:21:43.094Z,WARN,Overlay,Floating bubble detached unexpectedly
