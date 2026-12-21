@@ -70,16 +70,16 @@ GitHub Actions also builds a debug APK when changes are pushed to `main`. Open t
 - Current configured ABI: `arm64-v8a`
 - Minimum SDK: `24`
 
-## Contributing and feedback
+## Contributing, bug reports, and support
 
-Bug reports, reproducible test results, and focused improvement suggestions are welcome. When reporting an audio-capture issue, include:
-- Android version and device model.
-- Whether the source app permits playback capture.
-- Whether the capture diagnostic reports no data, silence, or an error.
-- Relevant logs with personal information and secrets removed.
+Found a bug? Open a GitHub issue with clear reproduction steps, device and Android version, and relevant logs with personal information and secrets removed.
+
+If you know how to fix it, feel free to fork the project and submit a pull request. If you don't, report the issue and let the maintainer take a look. No paid support or guaranteed response time is provided; this is a community-driven project maintained in the maintainer's spare time.
 
 Please do not publish keystore files, signing passwords, API keys, or private credentials in issues or commits.
 
 ## License
 
-No license file is currently included. Until a license is added, making this repository publicly visible does not automatically grant permission to redistribute or modify the source. A license should be chosen and added explicitly by the project owner.
+PulseCap's original source code is licensed under the **MIT License**. See [LICENSE](LICENSE).
+
+Third-party libraries, assets, and other bundled components remain subject to their own respective licenses and notices. The MIT license for this repository does not replace those third-party terms.
