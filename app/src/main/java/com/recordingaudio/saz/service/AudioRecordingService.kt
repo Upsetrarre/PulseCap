@@ -21,6 +21,7 @@ import com.recordingaudio.saz.model.LogSeverity
 import com.recordingaudio.saz.model.RecordingEntity
 import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
+import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.overlay.FloatingControlManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -112,11 +113,15 @@ class AudioRecordingService : Service() {
             val saved = app.settingsRepository.getCurrent()
             waveformIntervalMs = saved.animationPreset.waveformIntervalMs
             lowPerfVisualizer = saved.lowPerformanceVisualizer
+            activeVisualization = saved.visualization
             mainHandler.post {
                 floatingControls?.restoreBubblePosition(saved.bubblePosX, saved.bubblePosY)
                 floatingControls?.restoreWaveformPosition(saved.waveformPosX, saved.waveformPosY)
                 val updated = _snapshot.updateAndGetCompat {
-                    it.copy(isFloatingWaveformVisible = saved.floatingWaveformVisible)
+                    it.copy(
+                        isFloatingWaveformVisible = saved.floatingWaveformVisible,
+                        visualization = saved.visualization
+                    )
                 }
                 floatingControls?.syncFloatingWaveform(updated)
             }
@@ -187,11 +192,15 @@ class AudioRecordingService : Service() {
             ACTION_SHOW_OVERLAY -> {
                 serviceScope.launch {
                     val saved = app.settingsRepository.getCurrent()
+                    activeVisualization = saved.visualization
                     mainHandler.post {
                         floatingControls?.restoreBubblePosition(saved.bubblePosX, saved.bubblePosY)
                         floatingControls?.restoreWaveformPosition(saved.waveformPosX, saved.waveformPosY)
                         val updated = _snapshot.updateAndGetCompat {
-                            it.copy(isFloatingWaveformVisible = saved.floatingWaveformVisible)
+                            it.copy(
+                                isFloatingWaveformVisible = saved.floatingWaveformVisible,
+                                visualization = saved.visualization
+                            )
                         }
                         val shown = floatingControls?.show(updated) == true
                         _snapshot.update { it.copy(isOverlayVisible = shown) }
@@ -215,6 +224,23 @@ class AudioRecordingService : Service() {
             ACTION_UPDATE_PREFERENCES -> {
                 waveformIntervalMs = intent?.getLongExtra(EXTRA_INTERVAL_MS, 33L)?.coerceIn(16L, 120L) ?: 33L
                 lowPerfVisualizer = intent?.getBooleanExtra(EXTRA_LOW_PERF, false) ?: false
+            }
+            ACTION_UPDATE_VISUALIZATION -> {
+                serviceScope.launch {
+                    val saved = app.settingsRepository.getCurrent()
+                    val vis = saved.visualization
+                    activeVisualization = vis
+                    analyzer?.updateRuntimeConfig(
+                        fftSize = vis.fftSize,
+                        minFreqHz = vis.freqMinHz,
+                        maxFreqHz = vis.freqMaxHz,
+                        barCount = vis.spectrumBarCount,
+                        smoothing = vis.spectrumSmoothing,
+                        scrollDirection = vis.scrollDirection
+                    )
+                    val updated = _snapshot.updateAndGetCompat { it.copy(visualization = vis) }
+                    mainHandler.post { floatingControls?.syncFloatingWaveform(updated) }
+                }
             }
         }
     }
@@ -306,13 +332,20 @@ class AudioRecordingService : Service() {
                     app.captureManager.initialize(projection, preset)
                     app.captureManager.start()
 
+                    val vis = settings.visualization
+                    activeVisualization = vis
                     val actualSr = app.captureManager.actualSampleRate
                     val actualCh = app.captureManager.actualChannelCount
                     val pcmAnalyzer = AudioSignalAnalyzer(
                         sampleRate = actualSr,
                         channels = actualCh,
-                        barCount = RecordingSnapshot.SPECTRUM_BAR_COUNT,
-                        waveformBarCount = RecordingSnapshot.WAVEFORM_BAR_COUNT
+                        barCount = vis.spectrumBarCount,
+                        fftSize = vis.fftSize,
+                        waveformBarCount = RecordingSnapshot.WAVEFORM_BAR_COUNT,
+                        minFreqHz = vis.freqMinHz,
+                        maxFreqHz = vis.freqMaxHz,
+                        smoothing = vis.spectrumSmoothing,
+                        scrollDirection = vis.scrollDirection
                     )
                     analyzer = pcmAnalyzer
 
@@ -324,6 +357,7 @@ class AudioRecordingService : Service() {
                             activeFormatLabel = "${preset.codecLabel} · ${preset.compressionTag}",
                             isCaptureActive = true,
                             isFloatingWaveformVisible = settings.floatingWaveformVisible,
+                            visualization = vis,
                             lastError = null,
                             diagnostics = CaptureDiagnostics(
                                 audioRecordInitState = app.captureManager.initStateLabel(),
@@ -586,8 +620,18 @@ class AudioRecordingService : Service() {
                                 } else {
                                     analysis.waveformBars.toList()
                                 }
+                                val leftBars = if (lowPerfVisualizer) {
+                                    List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f }
+                                } else {
+                                    analysis.waveformLeftBars.toList()
+                                }
+                                val rightBars = if (lowPerfVisualizer) {
+                                    List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f }
+                                } else {
+                                    analysis.waveformRightBars.toList()
+                                }
                                 val bars = if (lowPerfVisualizer) {
-                                    List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f }
+                                    List(activeVisualization.spectrumBarCount) { 0f }
                                 } else {
                                     analysis.spectrumBars.toList()
                                 }
@@ -595,7 +639,10 @@ class AudioRecordingService : Service() {
                                     prev.copy(
                                         amplitude = analysis.rms,
                                         waveformBars = waveBars,
+                                        waveformLeftBars = leftBars,
+                                        waveformRightBars = rightBars,
                                         spectrumBars = bars,
+                                        visualization = activeVisualization,
                                         isCaptureActive = true,
                                         isSilentWarning = silentFrameStreak > 80,
                                         diagnostics = prev.diagnostics.copy(
@@ -644,7 +691,9 @@ class AudioRecordingService : Service() {
                                         prev.copy(
                                             amplitude = 0f,
                                             waveformBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
-                                            spectrumBars = List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f },
+                                            waveformLeftBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+                                            waveformRightBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+                                            spectrumBars = List(activeVisualization.spectrumBarCount) { 0f },
                                             diagnostics = prev.diagnostics.copy(
                                                 audioRecordInitState = app.captureManager.initStateLabel(),
                                                 audioRecordRecordingState = app.captureManager.recordingStateLabel(),
@@ -924,12 +973,15 @@ class AudioRecordingService : Service() {
             activePreset = activePreset,
             activeFormatLabel = "${activePreset.codecLabel} · ${activePreset.compressionTag}",
             waveformBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
-            spectrumBars = List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f },
+            waveformLeftBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+            waveformRightBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+            spectrumBars = List(activeVisualization.spectrumBarCount) { 0f },
             lastError = overrideError ?: if (reason == "MediaProjection revoked") "Capture session ended by system." else null,
             lastSavedRecordingName = lastSavedName,
             isOverlayVisible = floatingControls?.isShowing == true,
             isFloatingWaveformVisible = _snapshot.value.isFloatingWaveformVisible,
             isCaptureActive = false,
+            visualization = activeVisualization,
             diagnostics = CaptureDiagnostics(
                 audioRecordInitState = "RELEASED",
                 audioRecordRecordingState = "STOPPED",
@@ -1056,7 +1108,9 @@ class AudioRecordingService : Service() {
                 isCaptureActive = false,
                 durationMs = 0L,
                 waveformBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
-                spectrumBars = List(RecordingSnapshot.SPECTRUM_BAR_COUNT) { 0f }
+                waveformLeftBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+                waveformRightBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+                spectrumBars = List(activeVisualization.spectrumBarCount) { 0f }
             )
         }
         floatingControls?.hide()
@@ -1077,6 +1131,7 @@ class AudioRecordingService : Service() {
         const val ACTION_TOGGLE_FLOATING_WAVEFORM = "com.recordingaudio.saz.action.TOGGLE_FLOATING_WAVEFORM"
         const val ACTION_SET_FLOATING_WAVEFORM = "com.recordingaudio.saz.action.SET_FLOATING_WAVEFORM"
         const val ACTION_UPDATE_PREFERENCES = "com.recordingaudio.saz.action.UPDATE_PREFERENCES"
+        const val ACTION_UPDATE_VISUALIZATION = "com.recordingaudio.saz.action.UPDATE_VISUALIZATION"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_DATA_INTENT = "extra_data_intent"
@@ -1088,8 +1143,16 @@ class AudioRecordingService : Service() {
 
         private const val NO_DATA_TIMEOUT_MS = 1500L
 
+        @Volatile
+        private var activeVisualization: VisualizationSettings = VisualizationSettings()
+
         private val _snapshot = MutableStateFlow(RecordingSnapshot())
         val snapshot: StateFlow<RecordingSnapshot> = _snapshot.asStateFlow()
+
+        fun applyVisualizationSettingsImmediate(vis: VisualizationSettings) {
+            activeVisualization = vis
+            _snapshot.update { it.copy(visualization = vis) }
+        }
 
         fun clearTransientBanner() {
             _snapshot.update { it.copy(lastError = null, lastSavedRecordingName = null) }

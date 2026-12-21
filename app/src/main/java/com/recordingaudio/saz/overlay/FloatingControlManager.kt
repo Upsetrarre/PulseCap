@@ -36,6 +36,8 @@ import com.recordingaudio.saz.model.CaptureSignalState
 import com.recordingaudio.saz.model.LogSeverity
 import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
+import com.recordingaudio.saz.model.VisualizationMode
+import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.service.AudioRecordingService
 import com.recordingaudio.saz.storage.RecordingFileManager
 import kotlin.math.abs
@@ -378,9 +380,20 @@ class FloatingControlManager(
         }
         if (snapshot.isFloatingWaveformVisible) {
             showWaveformWindowIfNeeded()
+            val bgAlpha = (snapshot.visualization.backgroundOpacity.coerceIn(0.10f, 0.95f) * 255f).roundToInt()
+            val strokeColor = Color.parseColor(snapshot.visualization.colorPreset.secondaryArgb)
+            val strokeAlpha = Color.argb(95, Color.red(strokeColor), Color.green(strokeColor), Color.blue(strokeColor))
+            (waveformWindowView?.background as? GradientDrawable)?.apply {
+                setColor(Color.argb(bgAlpha, 0x10, 0x16, 0x22))
+                setStroke(dp(1), strokeAlpha)
+            }
             waveformCanvasView?.updateState(
                 bars = snapshot.waveformBars,
-                recordingState = snapshot.state,
+                leftBars = snapshot.waveformLeftBars,
+                rightBars = snapshot.waveformRightBars,
+                spectrumBars = snapshot.spectrumBars,
+                visualization = snapshot.visualization,
+                channelCount = snapshot.diagnostics.channelCount,
                 isCaptureActive = snapshot.isCaptureActive,
                 signalState = snapshot.diagnostics.signalState
             )
@@ -905,17 +918,24 @@ class FloatingControlManager(
         }
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = SNAP_ANIM_DURATION_MS
-            interpolator = DecelerateInterpolator(1.6f)
+            interpolator = OvershootInterpolator(0.55f)
             addUpdateListener { va ->
                 val f = va.animatedFraction
-                lp.x = (startX + (targetX - startX) * f).roundToInt()
-                lp.y = (startY + (targetY - startY) * f).roundToInt()
+                val rawX = (startX + (targetX - startX) * f).roundToInt()
+                val rawY = (startY + (targetY - startY) * f).roundToInt()
+                lp.x = rawX
+                lp.y = rawY
                 if (view.isAttachedToWindow) {
                     runCatching { wm.updateViewLayout(view, lp) }
                 }
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) {
+                    lp.x = targetX
+                    lp.y = targetY
+                    if (view.isAttachedToWindow) {
+                        runCatching { wm.updateViewLayout(view, lp) }
+                    }
                     onComplete(targetX, targetY)
                 }
             })
@@ -1115,8 +1135,9 @@ class FloatingControlManager(
         }
 
         /**
-         * Docks the floating waveform smoothly to any nearby edge (left, right, top, or bottom)
-         * when released within dockThresholdPx; leaves it cleanly positioned inside safe bounds otherwise.
+         * Always docks the floating waveform smoothly to the nearest appropriate safe screen edge
+         * (left, right, top, or bottom) so it never remains stranded in the screen interior.
+         * If already within dockThresholdPx of an edge, snaps squarely onto that edge.
          */
         fun computeWaveformDockTarget(
             x: Int,
@@ -1133,17 +1154,36 @@ class FloatingControlManager(
             val minY = bounds.top + marginPx
             val maxY = (bounds.bottom - viewHeightPx - marginPx).coerceAtLeast(minY)
 
-            val dockedX = when {
-                clampedX - minX <= dockThresholdPx -> minX
-                maxX - clampedX <= dockThresholdPx -> maxX
-                else -> clampedX
+            val distLeft = clampedX - minX
+            val distRight = maxX - clampedX
+            val distTop = clampedY - minY
+            val distBottom = maxY - clampedY
+
+            // Check if already close to a specific corner/edge pair
+            if (distLeft <= dockThresholdPx || distRight <= dockThresholdPx ||
+                distTop <= dockThresholdPx || distBottom <= dockThresholdPx
+            ) {
+                val dockedX = when {
+                    distLeft <= dockThresholdPx -> minX
+                    distRight <= dockThresholdPx -> maxX
+                    else -> clampedX
+                }
+                val dockedY = when {
+                    distTop <= dockThresholdPx -> minY
+                    distBottom <= dockThresholdPx -> maxY
+                    else -> clampedY
+                }
+                return dockedX to dockedY
             }
-            val dockedY = when {
-                clampedY - minY <= dockThresholdPx -> minY
-                maxY - clampedY <= dockThresholdPx -> maxY
-                else -> clampedY
+
+            // Released in the screen interior: always dock smoothly to the nearest edge
+            val minDist = minOf(distLeft, distRight, distTop, distBottom)
+            return when (minDist) {
+                distTop -> clampedX to minY
+                distBottom -> clampedX to maxY
+                distLeft -> minX to clampedY
+                else -> maxX to clampedY
             }
-            return dockedX to dockedY
         }
 
         fun isDragGesture(dx: Float, dy: Float, touchSlop: Int): Boolean {
@@ -1310,13 +1350,18 @@ private class OverlayIconView(
 }
 
 /**
- * Compact centered time-domain vertical bar waveform rendered directly inside the draggable
- * floating overlay window. Reflects real PCM waveformBars whenever capture is active
- * (both live preview and active recording/pause).
+ * Compact draggable floating audio visualizer supporting all 3 synchronized modes:
+ * - TIME_DOMAIN_WAVEFORM: centered mirrored PCM bars (no frequency labels)
+ * - FREQUENCY_SPECTRUM: genuine FFT bars with compact min/max Hz/kHz labels
+ * - STEREO_WAVEFORM: independent L/R lanes (single lane when source is mono)
  */
 private class FloatingWaveformView(context: Context) : View(context) {
     private var bars: List<Float> = emptyList()
-    private var recordingState: RecordingState = RecordingState.IDLE
+    private var leftBars: List<Float> = emptyList()
+    private var rightBars: List<Float> = emptyList()
+    private var spectrumBars: List<Float> = emptyList()
+    private var visualization: VisualizationSettings = VisualizationSettings()
+    private var channelCount: Int = 2
     private var isCaptureActive: Boolean = false
     private var signalState: CaptureSignalState = CaptureSignalState.NO_DATA
 
@@ -1325,18 +1370,31 @@ private class FloatingWaveformView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#B0CBD5E1")
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 7.5f, context.resources.displayMetrics)
+        typeface = Typeface.MONOSPACE
+    }
     private val rect = RectF()
-    private var activeShaderHeight: Float = -1f
+    private var activeShaderKey: String = ""
     private var activeGradient: LinearGradient? = null
 
     fun updateState(
         bars: List<Float>,
-        recordingState: RecordingState,
+        leftBars: List<Float>,
+        rightBars: List<Float>,
+        spectrumBars: List<Float>,
+        visualization: VisualizationSettings,
+        channelCount: Int,
         isCaptureActive: Boolean,
         signalState: CaptureSignalState
     ) {
         this.bars = bars
-        this.recordingState = recordingState
+        this.leftBars = leftBars
+        this.rightBars = rightBars
+        this.spectrumBars = spectrumBars
+        this.visualization = visualization
+        this.channelCount = channelCount
         this.isCaptureActive = isCaptureActive
         this.signalState = signalState
         invalidate()
@@ -1347,51 +1405,124 @@ private class FloatingWaveformView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
-        val cy = h / 2f
+
+        val primaryColor = Color.parseColor(visualization.colorPreset.primaryArgb)
+        val secondaryColor = Color.parseColor(visualization.colorPreset.secondaryArgb)
+        val gain = visualization.waveformAmplitudeScale.coerceIn(0.5f, 2.5f)
+        val thickness = visualization.waveformThickness.coerceIn(0.5f, 1.8f)
 
         val isAudio = isCaptureActive && signalState == CaptureSignalState.AUDIO_DETECTED
         val lineColor = when {
             !isCaptureActive -> Color.parseColor("#5564748B")
-            signalState == CaptureSignalState.AUDIO_DETECTED -> Color.parseColor("#552DD4BF")
+            signalState == CaptureSignalState.AUDIO_DETECTED ->
+                Color.argb(120, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
             signalState == CaptureSignalState.SILENCE -> Color.parseColor("#88F59E0B")
             else -> Color.parseColor("#88F43F5E")
         }
 
-        centerLinePaint.color = lineColor
-        centerLinePaint.strokeWidth = 2f
-        canvas.drawLine(0f, cy, w, cy, centerLinePaint)
-
-        if (!isAudio || bars.isEmpty()) return
-
-        if (activeShaderHeight != h || activeGradient == null) {
-            activeShaderHeight = h
+        val shaderKey = "${h.toInt()}_${visualization.colorPreset.name}"
+        if (activeShaderKey != shaderKey || activeGradient == null) {
+            activeShaderKey = shaderKey
             activeGradient = LinearGradient(
                 0f, 0f, 0f, h,
-                intArrayOf(
-                    Color.parseColor("#2DD4BF"),
-                    Color.parseColor("#38BDF8"),
-                    Color.parseColor("#2DD4BF")
-                ),
+                intArrayOf(primaryColor, secondaryColor, primaryColor),
                 null,
                 Shader.TileMode.CLAMP
             )
         }
-        barPaint.shader = activeGradient
 
-        val count = bars.size
-        val gap = (w * 0.015f).coerceAtLeast(2f)
-        val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(2f)
-        val minBarH = 3f
-        val maxBarH = h * 0.88f
+        when (visualization.mode) {
+            VisualizationMode.TIME_DOMAIN_WAVEFORM -> {
+                val cy = h / 2f
+                centerLinePaint.color = lineColor
+                centerLinePaint.strokeWidth = 2f
+                canvas.drawLine(0f, cy, w, cy, centerLinePaint)
+                if (!isAudio || bars.isEmpty()) return
 
-        for (i in 0 until count) {
-            val amp = bars[i].coerceIn(0f, 1f)
-            if (amp <= 0.008f) continue
-            val bh = (amp * maxBarH).coerceAtLeast(minBarH)
-            val left = i * (barW + gap)
-            val top = cy - bh / 2f
-            rect.set(left, top, left + barW, top + bh)
-            canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
+                barPaint.shader = activeGradient
+                val count = bars.size
+                val slotW = w / count.toFloat()
+                val barW = (slotW * 0.62f * thickness).coerceIn(2f, (slotW * 0.92f).coerceAtLeast(2f))
+                val maxBarH = h * 0.88f
+                val minBarH = 3f
+                for (i in 0 until count) {
+                    val amp = (bars[i] * gain).coerceIn(0f, 1f)
+                    if (amp <= 0.008f) continue
+                    val bh = (amp * maxBarH).coerceAtLeast(minBarH)
+                    val left = i * slotW + (slotW - barW) / 2f
+                    rect.set(left, cy - bh / 2f, left + barW, cy + bh / 2f)
+                    canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
+                }
+            }
+
+            VisualizationMode.STEREO_WAVEFORM -> {
+                val isMono = channelCount < 2
+                val topCy = if (isMono) h / 2f else h * 0.27f
+                val botCy = h * 0.73f
+                val laneMaxH = if (isMono) h * 0.86f else h * 0.40f
+                centerLinePaint.color = lineColor
+                centerLinePaint.strokeWidth = 1.6f
+                canvas.drawLine(0f, topCy, w, topCy, centerLinePaint)
+                if (!isMono) canvas.drawLine(0f, botCy, w, botCy, centerLinePaint)
+                if (!isAudio || leftBars.isEmpty()) return
+
+                barPaint.shader = null
+                val count = leftBars.size
+                val slotW = w / count.toFloat()
+                val barW = (slotW * 0.62f * thickness).coerceIn(2f, (slotW * 0.92f).coerceAtLeast(2f))
+                val minBarH = 2.5f
+                for (i in 0 until count) {
+                    val left = i * slotW + (slotW - barW) / 2f
+                    val lAmp = (leftBars[i] * gain).coerceIn(0f, 1f)
+                    if (lAmp > 0.008f) {
+                        val lh = (lAmp * laneMaxH).coerceAtLeast(minBarH)
+                        barPaint.color = primaryColor
+                        rect.set(left, topCy - lh / 2f, left + barW, topCy + lh / 2f)
+                        canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
+                    }
+                    if (!isMono && i < rightBars.size) {
+                        val rAmp = (rightBars[i] * gain).coerceIn(0f, 1f)
+                        if (rAmp > 0.008f) {
+                            val rh = (rAmp * laneMaxH).coerceAtLeast(minBarH)
+                            barPaint.color = secondaryColor
+                            rect.set(left, botCy - rh / 2f, left + barW, botCy + rh / 2f)
+                            canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
+                        }
+                    }
+                }
+            }
+
+            VisualizationMode.FREQUENCY_SPECTRUM -> {
+                val labelSpace = 18f
+                val plotBottom = (h - labelSpace).coerceAtLeast(h * 0.65f)
+                centerLinePaint.color = lineColor
+                centerLinePaint.strokeWidth = 1.6f
+                canvas.drawLine(0f, plotBottom, w, plotBottom, centerLinePaint)
+
+                // Compact frequency range labels shown ONLY in Frequency Spectrum mode
+                val minLabel = VisualizationSettings.formatFrequency(visualization.freqMinHz, visualization.frequencyUnit)
+                val maxLabel = VisualizationSettings.formatFrequency(visualization.freqMaxHz, visualization.frequencyUnit)
+                labelPaint.textAlign = Paint.Align.LEFT
+                canvas.drawText(minLabel, 0f, h - 2f, labelPaint)
+                labelPaint.textAlign = Paint.Align.RIGHT
+                canvas.drawText(maxLabel, w, h - 2f, labelPaint)
+
+                if (!isAudio || spectrumBars.isEmpty()) return
+
+                barPaint.shader = activeGradient
+                val count = spectrumBars.size
+                val slotW = w / count.toFloat()
+                val barW = (slotW * 0.68f * thickness).coerceIn(1.8f, (slotW * 0.94f).coerceAtLeast(1.8f))
+                val maxH = (plotBottom - 2f).coerceAtLeast(8f)
+                for (i in 0 until count) {
+                    val amp = (spectrumBars[i] * gain).coerceIn(0f, 1f)
+                    if (amp <= 0.006f) continue
+                    val bh = (amp * maxH).coerceAtLeast(2.5f)
+                    val left = i * slotW + (slotW - barW) / 2f
+                    rect.set(left, plotBottom - bh, left + barW, plotBottom)
+                    canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
+                }
+            }
         }
     }
 }

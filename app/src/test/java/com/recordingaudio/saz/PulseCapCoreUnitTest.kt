@@ -8,9 +8,12 @@ import com.recordingaudio.saz.audio.PureFlacWriter
 import com.recordingaudio.saz.logging.LogManager
 import com.recordingaudio.saz.model.AudioQualityPreset
 import com.recordingaudio.saz.model.CaptureSignalState
+import com.recordingaudio.saz.model.FrequencyUnit
 import com.recordingaudio.saz.model.LogEntity
 import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
+import com.recordingaudio.saz.model.VisualizationSettings
+import com.recordingaudio.saz.model.WaveformScrollDirection
 import com.recordingaudio.saz.overlay.FloatingControlManager
 import com.recordingaudio.saz.storage.RecordingFileManager
 import com.recordingaudio.saz.ui.components.MainWaveformDefaults
@@ -455,7 +458,7 @@ class PulseCapCoreUnitTest {
         assertEquals(1056 - 104 - margin, bubbleRight.first)
         assertEquals(2320 - 104 - margin, bubbleRight.second)
 
-        // Waveform docks when near an edge and stays put when centered away from edges
+        // Waveform always docks smoothly to the nearest safe edge even when released in the interior
         val waveNearTopRight = FloatingControlManager.computeWaveformDockTarget(
             x = 630, y = 130, viewWidthPx = 380, viewHeightPx = 120,
             bounds = bounds, marginPx = margin, dockThresholdPx = 96
@@ -463,11 +466,12 @@ class PulseCapCoreUnitTest {
         assertEquals(1056 - 380 - margin, waveNearTopRight.first)
         assertEquals(88 + margin, waveNearTopRight.second)
 
-        val waveCentered = FloatingControlManager.computeWaveformDockTarget(
+        // minX=40, maxX=660, minY=104, maxY=2184 -> distLeft=300 is nearest edge
+        val waveInterior = FloatingControlManager.computeWaveformDockTarget(
             x = 340, y = 900, viewWidthPx = 380, viewHeightPx = 120,
             bounds = bounds, marginPx = margin, dockThresholdPx = 96
         )
-        assertEquals(340 to 900, waveCentered)
+        assertEquals(24 + margin to 900, waveInterior)
     }
 
     @Test
@@ -503,5 +507,101 @@ class PulseCapCoreUnitTest {
             "Main waveform default height should exceed compact floating waveform (60 dp)",
             MainWaveformDefaults.DEFAULT_HEIGHT.value > 75f
         )
+    }
+
+    @Test
+    fun signalAnalyzer_scrollDirectionOrdersHistoryOppositely() {
+        val barCount = 12
+        val analyzer = AudioSignalAnalyzer(
+            sampleRate = 48000,
+            channels = 2,
+            barCount = 32,
+            fftSize = 1024,
+            waveformBarCount = barCount,
+            scrollDirection = WaveformScrollDirection.RIGHT_TO_LEFT
+        )
+        val tone = generateStereoSine(440.0, 48000, 1024, 0.7)
+
+        // RIGHT_TO_LEFT: newest sample enters on the RIGHT edge (last index)
+        val rtlResult = analyzer.analyze(tone, tone.size, interpolate = false)
+        assertTrue("Expected newest sample on right edge for RTL", rtlResult.waveformBars.last() > 0.25f)
+        assertEquals(0f, rtlResult.waveformBars.first(), 0.0001f)
+
+        // Switch live to LEFT_TO_RIGHT without resetting history: newest sample moves to LEFT edge (index 0)
+        analyzer.updateRuntimeConfig(scrollDirection = WaveformScrollDirection.LEFT_TO_RIGHT)
+        val ltrResult = analyzer.analyze(tone, tone.size, interpolate = false)
+        assertTrue("Expected newest sample on left edge for LTR", ltrResult.waveformBars.first() > 0.25f)
+        assertEquals(0f, ltrResult.waveformBars.last(), 0.0001f)
+    }
+
+    @Test
+    fun signalAnalyzer_stereoWaveformSeparatesChannelsAndHandlesMono() {
+        val barCount = 16
+        val stereoAnalyzer = AudioSignalAnalyzer(
+            sampleRate = 48000,
+            channels = 2,
+            barCount = 32,
+            fftSize = 1024,
+            waveformBarCount = barCount
+        )
+        // Left channel loud sine, right channel strictly silent
+        val frames = 1024
+        val leftOnlyPcm = ShortArray(frames * 2)
+        for (i in 0 until frames) {
+            leftOnlyPcm[i * 2] = (sin(2.0 * PI * 440.0 * i / 48000.0) * 0.75 * 32767.0).toInt().toShort()
+            leftOnlyPcm[i * 2 + 1] = 0
+        }
+        val stereoRes = stereoAnalyzer.analyze(leftOnlyPcm, leftOnlyPcm.size, interpolate = false)
+        val maxLeft = stereoRes.waveformLeftBars.maxOrNull() ?: 0f
+        val maxRight = stereoRes.waveformRightBars.maxOrNull() ?: 0f
+        assertTrue("Expected strong left channel bar, got $maxLeft", maxLeft > 0.3f)
+        assertEquals("Expected silent right channel bar", 0f, maxRight, 0.0001f)
+
+        // Mono input must keep left and right bars identical (no fabricated stereo)
+        val monoAnalyzer = AudioSignalAnalyzer(
+            sampleRate = 48000,
+            channels = 1,
+            barCount = 32,
+            fftSize = 1024,
+            waveformBarCount = barCount
+        )
+        val monoPcm = ShortArray(frames) { i ->
+            (sin(2.0 * PI * 440.0 * i / 48000.0) * 0.6 * 32767.0).toInt().toShort()
+        }
+        val monoRes = monoAnalyzer.analyze(monoPcm, monoPcm.size, interpolate = false)
+        assertTrue(monoRes.waveformLeftBars.contentEquals(monoRes.waveformRightBars))
+        assertTrue("Expected non-zero mono waveform bar", monoRes.waveformLeftBars.any { it > 0.25f })
+    }
+
+    @Test
+    fun signalAnalyzer_dynamicSpectrumConfigAppliesLive() {
+        val analyzer = AudioSignalAnalyzer(sampleRate = 48000, channels = 2, barCount = 32, fftSize = 1024)
+        analyzer.updateRuntimeConfig(
+            fftSize = 2048,
+            minFreqHz = 100,
+            maxFreqHz = 8000,
+            barCount = 24,
+            smoothing = 0.5f
+        )
+        val tone = generateStereoSine(1000.0, 48000, 2048, 0.6)
+        val res = analyzer.analyze(tone, tone.size, interpolate = false)
+
+        assertEquals(2048, analyzer.fftSize)
+        assertEquals(100, analyzer.minFreqHz)
+        assertEquals(8000, analyzer.maxFreqHz)
+        assertEquals(24, analyzer.barCount)
+        assertEquals(0.5f, analyzer.smoothing, 0.001f)
+        assertEquals(24, res.spectrumBars.size)
+        assertTrue("Expected AUDIO_DETECTED after live config change", res.signalState == CaptureSignalState.AUDIO_DETECTED)
+        assertTrue("Expected non-zero spectrum energy after live config change", res.spectrumBars.any { it > 0.2f })
+    }
+
+    @Test
+    fun visualizationSettings_formatFrequencyRespectsHzAndKhzUnits() {
+        assertEquals("500Hz", VisualizationSettings.formatFrequency(500, FrequencyUnit.HZ))
+        assertEquals("1500Hz", VisualizationSettings.formatFrequency(1500, FrequencyUnit.HZ))
+        assertEquals("500Hz", VisualizationSettings.formatFrequency(500, FrequencyUnit.KHZ))
+        assertEquals("1kHz", VisualizationSettings.formatFrequency(1000, FrequencyUnit.KHZ))
+        assertEquals("2.5kHz", VisualizationSettings.formatFrequency(2500, FrequencyUnit.KHZ))
     }
 }

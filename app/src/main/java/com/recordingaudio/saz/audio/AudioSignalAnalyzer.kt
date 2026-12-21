@@ -1,10 +1,10 @@
 package com.recordingaudio.saz.audio
 
 import com.recordingaudio.saz.model.CaptureSignalState
+import com.recordingaudio.saz.model.WaveformScrollDirection
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
@@ -23,54 +23,140 @@ data class PcmFrameAnalysis(
     val signalState: CaptureSignalState,
     val dominantFrequencyHz: Float,
     val waveformBars: FloatArray,
+    val waveformLeftBars: FloatArray,
+    val waveformRightBars: FloatArray,
     val spectrumBars: FloatArray
 )
 
 /**
  * Shared real-time PCM analysis processor supplying:
- * - Time-domain amplitude-over-time waveform bars (for main UI & floating compact waveform)
- * - RMS / dBFS / Peak / silence vs NO_DATA classification
- * - Radix-2 Cooley-Tukey FFT dominant frequency metric (for diagnostics & tests)
+ * - Rolling time-domain mono waveform history (honoring Right-to-Left / Left-to-Right scroll direction)
+ * - Genuine separate Left & Right channel time-domain rolling history for Stereo Waveform mode
+ *   (never fabricates stereo differences when source is mono)
+ * - Dynamically configurable Radix-2 Cooley-Tukey FFT Frequency Spectrum (FFT size, min/max Hz,
+ *   sample count, and smoothing)
+ * - Honest RMS / dBFS / Peak / SILENCE vs NO_DATA classification
  *
- * Strictly reflects genuine PCM input:
- * - Zero artificial/synthetic oscillation
- * - Resets cleanly to 0f when stopped or when no data arrives
- * - Separates SILENCE (valid zero/near-zero PCM buffers) from NO_DATA (zero samples received)
+ * Strictly reflects genuine PCM input with zero artificial/synthetic oscillation.
  */
 class AudioSignalAnalyzer(
     private val sampleRate: Int = 48000,
     private val channels: Int = 2,
-    val barCount: Int = 32,
-    val fftSize: Int = 1024,
+    barCount: Int = 32,
+    fftSize: Int = 1024,
     private val silenceThresholdRms: Float = DEFAULT_SILENCE_THRESHOLD_RMS,
-    val waveformBarCount: Int = DEFAULT_WAVEFORM_BAR_COUNT
+    val waveformBarCount: Int = DEFAULT_WAVEFORM_BAR_COUNT,
+    minFreqHz: Int = 30,
+    maxFreqHz: Int = 18000,
+    smoothing: Float = 0.70f,
+    scrollDirection: WaveformScrollDirection = WaveformScrollDirection.RIGHT_TO_LEFT
 ) {
-    private val window = FloatArray(fftSize) { i ->
-        // Hann window minimizes spectral leakage
-        (0.5 * (1.0 - cos(2.0 * PI * i / (fftSize - 1)))).toFloat()
+    private var activeBarCount: Int = barCount.coerceIn(8, 128)
+    private var activeFftSize: Int = normalizeFftSize(fftSize)
+    private var activeMinFreqHz: Int = minFreqHz.coerceIn(10, 8000)
+    private var activeMaxFreqHz: Int = maxFreqHz.coerceIn(activeMinFreqHz + 100, (sampleRate / 2).coerceAtLeast(activeMinFreqHz + 100))
+    private var activeSmoothing: Float = smoothing.coerceIn(0f, 0.95f)
+    private var activeScrollDirection: WaveformScrollDirection = scrollDirection
+
+    val barCount: Int get() = activeBarCount
+    val fftSize: Int get() = activeFftSize
+    val minFreqHz: Int get() = activeMinFreqHz
+    val maxFreqHz: Int get() = activeMaxFreqHz
+    val smoothing: Float get() = activeSmoothing
+    val scrollDirection: WaveformScrollDirection get() = activeScrollDirection
+
+    private var window = buildHannWindow(activeFftSize)
+    private var real = FloatArray(activeFftSize)
+    private var imag = FloatArray(activeFftSize)
+    private var magnitudes = FloatArray(activeFftSize / 2)
+    private var smoothedBars = FloatArray(activeBarCount) { 0f }
+
+    // Rolling chronological histories: index 0 = oldest, index last = newest
+    private val monoHistory = FloatArray(waveformBarCount) { 0f }
+    private val leftHistory = FloatArray(waveformBarCount) { 0f }
+    private val rightHistory = FloatArray(waveformBarCount) { 0f }
+
+    private var lastMonoEnv = 0f
+    private var lastLeftEnv = 0f
+    private var lastRightEnv = 0f
+
+    // Pending config updated safely from UI/service threads without restarting capture
+    @Volatile private var pendingConfig: SpectrumRuntimeConfig? = null
+
+    private data class SpectrumRuntimeConfig(
+        val fftSize: Int,
+        val minFreqHz: Int,
+        val maxFreqHz: Int,
+        val barCount: Int,
+        val smoothing: Float,
+        val scrollDirection: WaveformScrollDirection
+    )
+
+    fun updateRuntimeConfig(
+        fftSize: Int = activeFftSize,
+        minFreqHz: Int = activeMinFreqHz,
+        maxFreqHz: Int = activeMaxFreqHz,
+        barCount: Int = activeBarCount,
+        smoothing: Float = activeSmoothing,
+        scrollDirection: WaveformScrollDirection = activeScrollDirection
+    ) {
+        pendingConfig = SpectrumRuntimeConfig(
+            fftSize = normalizeFftSize(fftSize),
+            minFreqHz = minFreqHz.coerceIn(10, 8000),
+            maxFreqHz = maxFreqHz.coerceAtLeast(minFreqHz + 100),
+            barCount = barCount.coerceIn(8, 128),
+            smoothing = smoothing.coerceIn(0f, 0.95f),
+            scrollDirection = scrollDirection
+        )
     }
-    private val real = FloatArray(fftSize)
-    private val imag = FloatArray(fftSize)
-    private val magnitudes = FloatArray(fftSize / 2)
-    private val smoothedBars = FloatArray(barCount) { 0f }
-    private val smoothedWaveform = FloatArray(waveformBarCount) { 0f }
-    private val rawWaveform = FloatArray(waveformBarCount) { 0f }
+
+    private fun applyPendingConfigIfNeeded() {
+        val cfg = pendingConfig ?: return
+        pendingConfig = null
+
+        val nyquist = (sampleRate / 2).coerceAtLeast(200)
+        val clampedMin = cfg.minFreqHz.coerceIn(10, (nyquist - 100).coerceAtLeast(10))
+        val clampedMax = cfg.maxFreqHz.coerceIn(clampedMin + 100, nyquist.coerceAtLeast(clampedMin + 100))
+
+        activeMinFreqHz = clampedMin
+        activeMaxFreqHz = clampedMax
+        activeSmoothing = cfg.smoothing
+        activeScrollDirection = cfg.scrollDirection
+
+        if (cfg.fftSize != activeFftSize) {
+            activeFftSize = cfg.fftSize
+            window = buildHannWindow(activeFftSize)
+            real = FloatArray(activeFftSize)
+            imag = FloatArray(activeFftSize)
+            magnitudes = FloatArray(activeFftSize / 2)
+        }
+        if (cfg.barCount != activeBarCount) {
+            activeBarCount = cfg.barCount
+            smoothedBars = FloatArray(activeBarCount) { 0f }
+        }
+    }
 
     fun reset() {
         smoothedBars.fill(0f)
-        smoothedWaveform.fill(0f)
-        rawWaveform.fill(0f)
+        monoHistory.fill(0f)
+        leftHistory.fill(0f)
+        rightHistory.fill(0f)
+        lastMonoEnv = 0f
+        lastLeftEnv = 0f
+        lastRightEnv = 0f
     }
 
     /**
-     * Analyzes interleaved signed 16-bit PCM samples, updating both time-domain
-     * waveform bars and diagnostic signal/FFT metrics.
+     * Analyzes interleaved signed 16-bit PCM samples, updating rolling time-domain mono/stereo
+     * waveforms and FFT spectrum metrics using the exact same captured PCM buffer.
      */
     fun analyze(
         interleavedSamples: ShortArray,
         sampleCount: Int,
         interpolate: Boolean = true
     ): PcmFrameAnalysis {
+        applyPendingConfigIfNeeded()
+
         if (sampleCount <= 0) {
             return PcmFrameAnalysis(
                 sampleCount = 0,
@@ -83,7 +169,9 @@ class AudioSignalAnalyzer(
                 signalState = CaptureSignalState.NO_DATA,
                 dominantFrequencyHz = 0f,
                 waveformBars = FloatArray(waveformBarCount) { 0f },
-                spectrumBars = FloatArray(barCount) { 0f }
+                waveformLeftBars = FloatArray(waveformBarCount) { 0f },
+                waveformRightBars = FloatArray(waveformBarCount) { 0f },
+                spectrumBars = FloatArray(activeBarCount) { 0f }
             )
         }
 
@@ -92,6 +180,13 @@ class AudioSignalAnalyzer(
         var sumSq = 0.0
         var maxAbs = 0f
         var allZero = true
+
+        var monoSumSq = 0.0
+        var monoPeak = 0f
+        var leftSumSq = 0.0
+        var leftPeak = 0f
+        var rightSumSq = 0.0
+        var rightPeak = 0f
 
         for (i in 0 until sampleCount) {
             val s = interleavedSamples[i]
@@ -102,61 +197,55 @@ class AudioSignalAnalyzer(
             sumSq += (norm * norm).toDouble()
         }
 
+        for (f in 0 until frames) {
+            val base = f * ch
+            val l = if (base < sampleCount) interleavedSamples[base] / 32768.0f else 0f
+            val r = if (ch >= 2 && base + 1 < sampleCount) interleavedSamples[base + 1] / 32768.0f else l
+            val m = if (ch >= 2) (l + r) * 0.5f else l
+
+            val al = abs(l)
+            val ar = abs(r)
+            val am = abs(m)
+            if (al > leftPeak) leftPeak = al
+            if (ar > rightPeak) rightPeak = ar
+            if (am > monoPeak) monoPeak = am
+            leftSumSq += (l * l).toDouble()
+            rightSumSq += (r * r).toDouble()
+            monoSumSq += (m * m).toDouble()
+        }
+
         val rms = sqrt(sumSq / sampleCount).toFloat().coerceIn(0f, 1f)
         val rmsDb = if (rms <= 1e-6f) MIN_DB else (20.0 * log10(rms.toDouble())).toFloat().coerceAtLeast(MIN_DB)
         val isSilent = allZero || rms < silenceThresholdRms
         val signalState = if (isSilent) CaptureSignalState.SILENCE else CaptureSignalState.AUDIO_DETECTED
 
-        // --- Time-domain compact waveform envelope (never alters PCM passed to encoder) ---
-        rawWaveform.fill(0f)
-        if (!allZero && !isSilent && frames > 0) {
-            for (b in 0 until waveformBarCount) {
-                val startFrame = (b * frames) / waveformBarCount
-                val endFrame = max(startFrame + 1, ((b + 1) * frames) / waveformBarCount).coerceAtMost(frames)
-                var segPeak = 0f
-                var segSumSq = 0.0
-                var segCount = 0
-                for (f in startFrame until endFrame) {
-                    var mono = 0f
-                    val baseIdx = f * ch
-                    for (c in 0 until ch) {
-                        if (baseIdx + c < sampleCount) {
-                            mono += interleavedSamples[baseIdx + c] / 32768.0f
-                        }
-                    }
-                    mono /= ch.toFloat()
-                    val a = abs(mono)
-                    if (a > segPeak) segPeak = a
-                    segSumSq += (mono * mono).toDouble()
-                    segCount++
-                }
-                val segRms = if (segCount > 0) sqrt(segSumSq / segCount).toFloat() else 0f
-                // Blend RMS and peak so transients stay crisp without harsh clipping
-                val env = (segRms * 0.65f + segPeak * 0.35f).coerceIn(0f, 1f)
-                // Gentle square-root perceptual curve keeps quiet passages readable
-                rawWaveform[b] = sqrt(env).coerceIn(0f, 1f)
-            }
+        // --- True rolling time-domain envelopes (mono + independent L/R stereo channels) ---
+        val targetMono = if (allZero || isSilent || frames <= 0) 0f else computePerceptualEnvelope(monoSumSq, frames, monoPeak)
+        val targetLeft = if (allZero || isSilent || frames <= 0) 0f else computePerceptualEnvelope(leftSumSq, frames, leftPeak)
+        val targetRight = if (ch < 2 || allZero || isSilent || frames <= 0) targetLeft else computePerceptualEnvelope(rightSumSq, frames, rightPeak)
+
+        lastMonoEnv = smoothValue(lastMonoEnv, targetMono, interpolate, WAVEFORM_ATTACK, WAVEFORM_DECAY)
+        lastLeftEnv = smoothValue(lastLeftEnv, targetLeft, interpolate, WAVEFORM_ATTACK, WAVEFORM_DECAY)
+        lastRightEnv = if (ch < 2) lastLeftEnv else smoothValue(lastRightEnv, targetRight, interpolate, WAVEFORM_ATTACK, WAVEFORM_DECAY)
+
+        if (!interpolate && (allZero || isSilent)) {
+            monoHistory.fill(0f)
+            leftHistory.fill(0f)
+            rightHistory.fill(0f)
+        } else {
+            pushChronological(monoHistory, lastMonoEnv)
+            pushChronological(leftHistory, lastLeftEnv)
+            pushChronological(rightHistory, if (ch < 2) lastLeftEnv else lastRightEnv)
         }
 
-        val outWaveform = FloatArray(waveformBarCount)
-        for (b in 0 until waveformBarCount) {
-            val target = rawWaveform[b]
-            val prev = smoothedWaveform[b]
-            val next = if (!interpolate) {
-                target
-            } else if (target >= prev) {
-                prev + (target - prev) * WAVEFORM_ATTACK
-            } else {
-                prev + (target - prev) * WAVEFORM_DECAY
-            }
-            smoothedWaveform[b] = if (next < 0.004f) 0f else next
-            outWaveform[b] = smoothedWaveform[b]
-        }
+        val orderedMono = orderHistory(monoHistory, activeScrollDirection)
+        val orderedLeft = orderHistory(leftHistory, activeScrollDirection)
+        val orderedRight = orderHistory(rightHistory, activeScrollDirection)
 
-        // --- Diagnostic FFT analysis (never alters PCM passed to encoder) ---
+        // --- Configurable Radix-2 FFT Frequency Spectrum ---
         real.fill(0f)
         imag.fill(0f)
-        val fftFrames = min(frames, fftSize)
+        val fftFrames = min(frames, activeFftSize)
         val offsetFrames = max(0, frames - fftFrames)
         for (i in 0 until fftFrames) {
             var mono = 0f
@@ -170,14 +259,12 @@ class AudioSignalAnalyzer(
             real[i] = mono * window[i]
         }
 
-        // In-place radix-2 Cooley-Tukey FFT
         computeFft(real, imag)
 
-        // Compute single-sided magnitude spectrum (compensated for Hann window gain ~0.5)
         var peakBin = 1
         var peakMag = 0f
-        val half = fftSize / 2
-        val invScale = 4.0f / fftSize.toFloat()
+        val half = activeFftSize / 2
+        val invScale = 4.0f / activeFftSize.toFloat()
         for (k in 1 until half) {
             val re = real[k]
             val im = imag[k]
@@ -192,21 +279,19 @@ class AudioSignalAnalyzer(
         val dominantHz = if (isSilent || peakMag < 0.0002f) {
             0f
         } else {
-            (peakBin.toFloat() * sampleRate.toFloat()) / fftSize.toFloat()
+            (peakBin.toFloat() * sampleRate.toFloat()) / activeFftSize.toFloat()
         }
 
-        // Map FFT bins logarithmically across 30 Hz .. min(18 kHz, Nyquist)
-        val minFreq = 30.0
-        val maxFreq = min(18000.0, sampleRate / 2.0)
-        val binWidth = sampleRate.toDouble() / fftSize.toDouble()
+        val minFreq = activeMinFreqHz.toDouble().coerceAtLeast(10.0)
+        val maxFreq = min(activeMaxFreqHz.toDouble(), sampleRate / 2.0).coerceAtLeast(minFreq + 10.0)
+        val binWidth = sampleRate.toDouble() / activeFftSize.toDouble()
 
-        val rawBars = FloatArray(barCount)
-        for (b in 0 until barCount) {
-            val fLow = minFreq * (maxFreq / minFreq).pow(b.toDouble() / barCount.toDouble())
-            val fHigh = minFreq * (maxFreq / minFreq).pow((b + 1).toDouble() / barCount.toDouble())
-            var startBin = (fLow / binWidth).toInt().coerceIn(1, half - 1)
-            var endBin = (fHigh / binWidth).toInt().coerceIn(startBin, half - 1)
-            if (endBin < startBin) endBin = startBin
+        val rawBars = FloatArray(activeBarCount)
+        for (b in 0 until activeBarCount) {
+            val fLow = minFreq * (maxFreq / minFreq).pow(b.toDouble() / activeBarCount.toDouble())
+            val fHigh = minFreq * (maxFreq / minFreq).pow((b + 1).toDouble() / activeBarCount.toDouble())
+            val startBin = (fLow / binWidth).toInt().coerceIn(1, half - 1)
+            val endBin = (fHigh / binWidth).toInt().coerceIn(startBin, half - 1)
 
             var maxBand = 0f
             for (k in startBin..endBin) {
@@ -217,17 +302,21 @@ class AudioSignalAnalyzer(
             rawBars[b] = if (allZero) 0f else normalized
         }
 
-        // Smooth attack/decay ONLY between actual PCM frames
-        val outBars = FloatArray(barCount)
-        for (b in 0 until barCount) {
+        // Convert user smoothing [0.0..0.95] into responsive attack/decay factors
+        val smoothFactor = activeSmoothing.coerceIn(0f, 0.95f)
+        val attackFactor = (1f - smoothFactor * 0.65f).coerceIn(0.20f, 1f)
+        val decayFactor = (1f - smoothFactor).coerceIn(0.05f, 1f)
+
+        val outBars = FloatArray(activeBarCount)
+        for (b in 0 until activeBarCount) {
             val target = rawBars[b]
             val prev = smoothedBars[b]
             val next = if (!interpolate) {
                 target
             } else if (target >= prev) {
-                prev + (target - prev) * ATTACK_FACTOR
+                prev + (target - prev) * attackFactor
             } else {
-                prev + (target - prev) * DECAY_FACTOR
+                prev + (target - prev) * decayFactor
             }
             smoothedBars[b] = if (next < 0.002f) 0f else next
             outBars[b] = smoothedBars[b]
@@ -243,9 +332,44 @@ class AudioSignalAnalyzer(
             isSilent = isSilent,
             signalState = signalState,
             dominantFrequencyHz = dominantHz,
-            waveformBars = outWaveform,
+            waveformBars = orderedMono,
+            waveformLeftBars = orderedLeft,
+            waveformRightBars = orderedRight,
             spectrumBars = outBars
         )
+    }
+
+    private fun computePerceptualEnvelope(sumSq: Double, frames: Int, peak: Float): Float {
+        val segRms = sqrt(sumSq / frames).toFloat()
+        val env = (segRms * 0.65f + peak * 0.35f).coerceIn(0f, 1f)
+        return sqrt(env).coerceIn(0f, 1f)
+    }
+
+    private fun smoothValue(
+        prev: Float,
+        target: Float,
+        interpolate: Boolean,
+        attack: Float,
+        decay: Float
+    ): Float {
+        val next = if (!interpolate) {
+            target
+        } else if (target >= prev) {
+            prev + (target - prev) * attack
+        } else {
+            prev + (target - prev) * decay
+        }
+        return if (next < 0.004f) 0f else next
+    }
+
+    private fun pushChronological(history: FloatArray, sample: Float) {
+        if (history.isEmpty()) return
+        System.arraycopy(history, 1, history, 0, history.size - 1)
+        history[history.size - 1] = sample
+    }
+
+    private fun buildHannWindow(size: Int): FloatArray = FloatArray(size) { i ->
+        (0.5 * (1.0 - cos(2.0 * PI * i / (size - 1).coerceAtLeast(1)))).toFloat()
     }
 
     companion object {
@@ -253,10 +377,36 @@ class AudioSignalAnalyzer(
         const val DEFAULT_SILENCE_THRESHOLD_RMS = 0.0005f // ~ -66 dBFS
         const val MIN_DB = -96f
         const val SPECTRUM_FLOOR_DB = -72f
-        private const val ATTACK_FACTOR = 0.65f
-        private const val DECAY_FACTOR = 0.25f
         private const val WAVEFORM_ATTACK = 0.72f
-        private const val WAVEFORM_DECAY = 0.30f
+        private const val WAVEFORM_DECAY = 0.32f
+
+        fun normalizeFftSize(raw: Int): Int {
+            return when {
+                raw <= 256 -> 256
+                raw <= 512 -> 512
+                raw <= 1024 -> 1024
+                raw <= 2048 -> 2048
+                else -> 4096
+            }
+        }
+
+        /**
+         * Orders a chronological history ([oldest .. newest]) for rendering:
+         * - RIGHT_TO_LEFT: newest enters on RIGHT, moves toward LEFT ([oldest .. newest])
+         * - LEFT_TO_RIGHT: newest enters on LEFT, moves toward RIGHT ([newest .. oldest])
+         */
+        fun orderHistory(chronological: FloatArray, direction: WaveformScrollDirection): FloatArray {
+            val n = chronological.size
+            val out = FloatArray(n)
+            if (direction == WaveformScrollDirection.RIGHT_TO_LEFT) {
+                System.arraycopy(chronological, 0, out, 0, n)
+            } else {
+                for (i in 0 until n) {
+                    out[i] = chronological[n - 1 - i]
+                }
+            }
+            return out
+        }
 
         /**
          * Parses little-endian 16-bit signed PCM bytes into ShortArray samples.
@@ -280,7 +430,6 @@ class AudioSignalAnalyzer(
             val n = real.size
             require(n > 0 && (n and (n - 1)) == 0) { "FFT size must be a power of 2, got $n" }
 
-            // Bit-reversal permutation
             var j = 0
             for (i in 1 until n) {
                 var bit = n ushr 1
@@ -295,7 +444,6 @@ class AudioSignalAnalyzer(
                 }
             }
 
-            // Butterfly stages
             var len = 2
             while (len <= n) {
                 val ang = -2.0 * PI / len

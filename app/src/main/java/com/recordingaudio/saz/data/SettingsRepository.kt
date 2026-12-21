@@ -14,8 +14,13 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.AudioQualityPreset
 import com.recordingaudio.saz.model.BackgroundTemplate
+import com.recordingaudio.saz.model.FrequencyUnit
 import com.recordingaudio.saz.model.ScalePreset
 import com.recordingaudio.saz.model.UserSettings
+import com.recordingaudio.saz.model.VisualizationColorPreset
+import com.recordingaudio.saz.model.VisualizationMode
+import com.recordingaudio.saz.model.VisualizationSettings
+import com.recordingaudio.saz.model.WaveformScrollDirection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -48,6 +53,18 @@ class SettingsRepository(private val context: Context) {
         val WAVEFORM_POS_X = intPreferencesKey("waveform_pos_x")
         val WAVEFORM_POS_Y = intPreferencesKey("waveform_pos_y")
         val LOW_PERF_VISUALIZER = booleanPreferencesKey("low_perf_visualizer")
+        val VIS_MODE = stringPreferencesKey("vis_mode")
+        val VIS_SCROLL_DIR = stringPreferencesKey("vis_scroll_direction")
+        val VIS_FFT_SIZE = intPreferencesKey("vis_fft_size")
+        val VIS_FREQ_MIN = intPreferencesKey("vis_freq_min_hz")
+        val VIS_FREQ_MAX = intPreferencesKey("vis_freq_max_hz")
+        val VIS_FREQ_UNIT = stringPreferencesKey("vis_freq_unit")
+        val VIS_SPECTRUM_BARS = intPreferencesKey("vis_spectrum_bars")
+        val VIS_SPECTRUM_SMOOTH = floatPreferencesKey("vis_spectrum_smoothing")
+        val VIS_WAVE_THICKNESS = floatPreferencesKey("vis_wave_thickness")
+        val VIS_WAVE_SCALE = floatPreferencesKey("vis_wave_scale")
+        val VIS_COLOR = stringPreferencesKey("vis_color_preset")
+        val VIS_BG_OPACITY = floatPreferencesKey("vis_bg_opacity")
     }
 
     val settings: Flow<UserSettings> = context.pulseCapDataStore.data
@@ -80,7 +97,23 @@ class SettingsRepository(private val context: Context) {
                 bubblePosY = prefs[Keys.BUBBLE_POS_Y] ?: -1,
                 waveformPosX = prefs[Keys.WAVEFORM_POS_X] ?: -1,
                 waveformPosY = prefs[Keys.WAVEFORM_POS_Y] ?: -1,
-                lowPerformanceVisualizer = prefs[Keys.LOW_PERF_VISUALIZER] ?: false
+                lowPerformanceVisualizer = prefs[Keys.LOW_PERF_VISUALIZER] ?: false,
+                visualization = VisualizationSettings(
+                    mode = enumOrDefault(prefs[Keys.VIS_MODE], VisualizationMode.TIME_DOMAIN_WAVEFORM),
+                    scrollDirection = enumOrDefault(prefs[Keys.VIS_SCROLL_DIR], WaveformScrollDirection.RIGHT_TO_LEFT),
+                    fftSize = (prefs[Keys.VIS_FFT_SIZE] ?: 1024).let {
+                        if (it in VisualizationSettings.ALLOWED_FFT_SIZES) it else 1024
+                    },
+                    freqMinHz = (prefs[Keys.VIS_FREQ_MIN] ?: 30).coerceIn(20, 2000),
+                    freqMaxHz = (prefs[Keys.VIS_FREQ_MAX] ?: 18000).coerceIn(2000, 24000),
+                    frequencyUnit = enumOrDefault(prefs[Keys.VIS_FREQ_UNIT], FrequencyUnit.KHZ),
+                    spectrumBarCount = (prefs[Keys.VIS_SPECTRUM_BARS] ?: 32).coerceIn(16, 64),
+                    spectrumSmoothing = (prefs[Keys.VIS_SPECTRUM_SMOOTH] ?: 0.70f).coerceIn(0f, 0.95f),
+                    waveformThickness = (prefs[Keys.VIS_WAVE_THICKNESS] ?: 1.0f).coerceIn(0.5f, 1.8f),
+                    waveformAmplitudeScale = (prefs[Keys.VIS_WAVE_SCALE] ?: 1.0f).coerceIn(0.5f, 2.5f),
+                    colorPreset = enumOrDefault(prefs[Keys.VIS_COLOR], VisualizationColorPreset.CYAN_TEAL),
+                    backgroundOpacity = (prefs[Keys.VIS_BG_OPACITY] ?: 0.60f).coerceIn(0.10f, 0.95f)
+                )
             )
         }
 
@@ -192,6 +225,26 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLowPerformanceVisualizer(enabled: Boolean) {
         context.pulseCapDataStore.edit { it[Keys.LOW_PERF_VISUALIZER] = enabled }
+    }
+
+    suspend fun saveVisualizationSettings(vis: VisualizationSettings) {
+        val safeMin = vis.freqMinHz.coerceIn(20, 2000)
+        val safeMax = vis.freqMaxHz.coerceIn(maxOf(2000, safeMin + 200), 24000)
+        val safeFft = if (vis.fftSize in VisualizationSettings.ALLOWED_FFT_SIZES) vis.fftSize else 1024
+        context.pulseCapDataStore.edit { prefs ->
+            prefs[Keys.VIS_MODE] = vis.mode.name
+            prefs[Keys.VIS_SCROLL_DIR] = vis.scrollDirection.name
+            prefs[Keys.VIS_FFT_SIZE] = safeFft
+            prefs[Keys.VIS_FREQ_MIN] = safeMin
+            prefs[Keys.VIS_FREQ_MAX] = safeMax
+            prefs[Keys.VIS_FREQ_UNIT] = vis.frequencyUnit.name
+            prefs[Keys.VIS_SPECTRUM_BARS] = vis.spectrumBarCount.coerceIn(16, 64)
+            prefs[Keys.VIS_SPECTRUM_SMOOTH] = vis.spectrumSmoothing.coerceIn(0f, 0.95f)
+            prefs[Keys.VIS_WAVE_THICKNESS] = vis.waveformThickness.coerceIn(0.5f, 1.8f)
+            prefs[Keys.VIS_WAVE_SCALE] = vis.waveformAmplitudeScale.coerceIn(0.5f, 2.5f)
+            prefs[Keys.VIS_COLOR] = vis.colorPreset.name
+            prefs[Keys.VIS_BG_OPACITY] = vis.backgroundOpacity.coerceIn(0.10f, 0.95f)
+        }
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T {

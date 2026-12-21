@@ -574,9 +574,13 @@ private fun CaptureConsoleCard(
                 )
             }
 
-            // Full-width Studio Time-Domain PCM Waveform (shares PCM pipeline with floating overlay)
+            // Full-width Studio Audio Visualizer (Time-Domain / Spectrum / Stereo, shares PCM source with floating overlay)
             MainWaveformVisualizer(
                 bars = snapshot.waveformBars,
+                leftBars = snapshot.waveformLeftBars,
+                rightBars = snapshot.waveformRightBars,
+                spectrumBars = snapshot.spectrumBars,
+                visualization = snapshot.visualization,
                 recordingState = snapshot.state,
                 isCaptureActive = snapshot.isCaptureActive,
                 diagnostics = snapshot.diagnostics,

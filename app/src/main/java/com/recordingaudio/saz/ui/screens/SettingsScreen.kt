@@ -62,6 +62,8 @@ import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.BackgroundTemplate
 import com.recordingaudio.saz.model.ScalePreset
 import com.recordingaudio.saz.model.UserSettings
+import com.recordingaudio.saz.model.VisualizationSettings
+import com.recordingaudio.saz.ui.components.AudioVisualizationSettingsCard
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
 import com.recordingaudio.saz.ui.theme.SignalCoral
 import kotlin.math.roundToInt
@@ -78,6 +80,7 @@ fun SettingsScreen(
     onBlurChange: (Int) -> Unit,
     onSelectAnimation: (AnimationPreset) -> Unit,
     onToggleLowPerfVisualizer: (Boolean) -> Unit,
+    onUpdateVisualization: (VisualizationSettings) -> Unit,
     onOpenQualityDialog: () -> Unit,
     onSelectScalePreset: (ScalePreset) -> Unit,
     onCustomScaleChange: (appIcon: Float, audioIcon: Float, font: Float, ui: Float) -> Unit,
@@ -362,6 +365,14 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+
+            // Audio Visualization Mode, Scroll Direction, FFT & Styling
+            item(key = "audio_visualization") {
+                AudioVisualizationSettingsCard(
+                    visualization = settings.visualization,
+                    onUpdate = onUpdateVisualization
+                )
             }
 
             // 3.3 Audio Quality Popup Trigger

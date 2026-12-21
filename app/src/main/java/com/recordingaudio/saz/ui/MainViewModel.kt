@@ -20,6 +20,7 @@ import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
 import com.recordingaudio.saz.model.ScalePreset
 import com.recordingaudio.saz.model.UserSettings
+import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.service.AudioRecordingService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -275,6 +276,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             app.settingsRepository.setLowPerformanceVisualizer(enabled)
             notifyServicePreferences(settings.value.animationPreset.waveformIntervalMs, enabled)
             app.logManager.log(LogSeverity.INFO, "Settings", "Low-performance visualizer set to $enabled")
+        }
+    }
+
+    fun updateVisualizationSettings(vis: VisualizationSettings) {
+        viewModelScope.launch {
+            app.settingsRepository.saveVisualizationSettings(vis)
+            AudioRecordingService.applyVisualizationSettingsImmediate(vis)
+            if (recordingSnapshot.value.isCaptureActive ||
+                recordingSnapshot.value.isOverlayVisible ||
+                recordingSnapshot.value.isFloatingWaveformVisible
+            ) {
+                runCatching {
+                    app.startService(
+                        Intent(app, AudioRecordingService::class.java).apply {
+                            action = AudioRecordingService.ACTION_UPDATE_VISUALIZATION
+                        }
+                    )
+                }
+            }
         }
     }
 

@@ -122,6 +122,69 @@ enum class LogSeverity(val label: String) {
     ERROR("ERROR")
 }
 
+enum class VisualizationMode(val label: String, val shortLabel: String) {
+    TIME_DOMAIN_WAVEFORM("Time-Domain Waveform", "Waveform"),
+    FREQUENCY_SPECTRUM("Frequency Spectrum", "Spectrum"),
+    STEREO_WAVEFORM("Stereo Waveform", "Stereo")
+}
+
+enum class WaveformScrollDirection(val label: String) {
+    RIGHT_TO_LEFT("Right to Left"),
+    LEFT_TO_RIGHT("Left to Right")
+}
+
+enum class FrequencyUnit(val label: String) {
+    HZ("Hz"),
+    KHZ("kHz")
+}
+
+enum class VisualizationColorPreset(
+    val label: String,
+    val primaryHex: Long,
+    val secondaryHex: Long,
+    val primaryArgb: String,
+    val secondaryArgb: String
+) {
+    CYAN_TEAL("Cyan / Teal", 0xFF2DD4BF, 0xFF38BDF8, "#2DD4BF", "#38BDF8"),
+    EMERALD("Emerald", 0xFF34D399, 0xFF10B981, "#34D399", "#10B981"),
+    AMBER("Amber", 0xFFFBBF24, 0xFFF59E0B, "#FBBF24", "#F59E0B"),
+    CORAL("Coral", 0xFFFB7185, 0xFFF43F5E, "#FB7185", "#F43F5E"),
+    VIOLET("Violet", 0xFFA78BFA, 0xFF818CF8, "#A78BFA", "#818CF8")
+}
+
+data class VisualizationSettings(
+    val mode: VisualizationMode = VisualizationMode.TIME_DOMAIN_WAVEFORM,
+    val scrollDirection: WaveformScrollDirection = WaveformScrollDirection.RIGHT_TO_LEFT,
+    val fftSize: Int = 1024,
+    val freqMinHz: Int = 30,
+    val freqMaxHz: Int = 18000,
+    val frequencyUnit: FrequencyUnit = FrequencyUnit.KHZ,
+    val spectrumBarCount: Int = 32,
+    val spectrumSmoothing: Float = 0.70f,
+    val waveformThickness: Float = 1.0f,
+    val waveformAmplitudeScale: Float = 1.0f,
+    val colorPreset: VisualizationColorPreset = VisualizationColorPreset.CYAN_TEAL,
+    val backgroundOpacity: Float = 0.60f
+) {
+    companion object {
+        val ALLOWED_FFT_SIZES = listOf(256, 512, 1024, 2048, 4096)
+
+        fun formatFrequency(freqHz: Int, unit: FrequencyUnit): String {
+            return when (unit) {
+                FrequencyUnit.HZ -> "${freqHz}Hz"
+                FrequencyUnit.KHZ -> {
+                    if (freqHz < 1000) {
+                        "${freqHz}Hz"
+                    } else {
+                        val khz = freqHz / 1000.0
+                        if (khz % 1.0 == 0.0) "${khz.toInt()}kHz" else String.format(java.util.Locale.US, "%.1fkHz", khz)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Entity(tableName = "recordings")
 data class RecordingEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -181,7 +244,8 @@ data class UserSettings(
     val bubblePosY: Int = -1,
     val waveformPosX: Int = -1,
     val waveformPosY: Int = -1,
-    val lowPerformanceVisualizer: Boolean = false
+    val lowPerformanceVisualizer: Boolean = false,
+    val visualization: VisualizationSettings = VisualizationSettings()
 )
 
 /**
@@ -218,6 +282,8 @@ data class RecordingSnapshot(
     val currentFileName: String? = null,
     val amplitude: Float = 0f,
     val waveformBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
+    val waveformLeftBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
+    val waveformRightBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
     val spectrumBars: List<Float> = List(SPECTRUM_BAR_COUNT) { 0f },
     val isSilentWarning: Boolean = false,
     val lastError: String? = null,
@@ -225,6 +291,7 @@ data class RecordingSnapshot(
     val isOverlayVisible: Boolean = false,
     val isFloatingWaveformVisible: Boolean = false,
     val isCaptureActive: Boolean = false,
+    val visualization: VisualizationSettings = VisualizationSettings(),
     val diagnostics: CaptureDiagnostics = CaptureDiagnostics()
 ) {
     val isRecordingActive: Boolean

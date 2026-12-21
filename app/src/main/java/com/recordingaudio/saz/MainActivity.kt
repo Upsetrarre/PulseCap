@@ -403,6 +403,7 @@ private fun PulseCapRoot(
                             onBlurChange = { viewModel.setBackgroundBlur(it) },
                             onSelectAnimation = { viewModel.setAnimationPreset(it) },
                             onToggleLowPerfVisualizer = { viewModel.setLowPerformanceVisualizer(it) },
+                            onUpdateVisualization = { viewModel.updateVisualizationSettings(it) },
                             onOpenQualityDialog = { showQualityDialog = true },
                             onSelectScalePreset = { viewModel.applyScalePreset(it) },
                             onCustomScaleChange = { appIc, audioIc, font, ui ->
