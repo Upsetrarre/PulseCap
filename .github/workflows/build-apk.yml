@@ -54,7 +54,7 @@ jobs:
       - name: Prepare release files
         if: startsWith(github.ref, 'refs/tags/')
         run: |
-          cp app/build/outputs/apk/debug/*.apk app-debug.apk
+          cp app/build/outputs/apk/debug/*.apk PulseCap-v0.2.1.apk
           git archive --format=zip --output=source-code.zip HEAD
 
       - name: Publish GitHub Release
@@ -64,7 +64,7 @@ jobs:
           name: PulseCap ${{ github.ref_name }}
           generate_release_notes: true
           files: |
-            app-debug.apk
+            PulseCap-v0.2.1.apk
             source-code.zip
 
       - name: Upload APK build artifact
