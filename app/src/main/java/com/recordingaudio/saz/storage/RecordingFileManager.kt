@@ -50,7 +50,7 @@ class RecordingFileManager(
 
     fun generateDisplayName(preset: AudioQualityPreset, timestampMs: Long = System.currentTimeMillis()): String {
         val fmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
-        return "PulseCap_${fmt.format(Date(timestampMs))}.${preset.extension}"
+        return "AudioRecording_${fmt.format(Date(timestampMs))}.${preset.extension}"
     }
 
     fun cleanupStaleTempFiles() {

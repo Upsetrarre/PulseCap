@@ -4,6 +4,9 @@
     <!-- Required by Android AudioPlaybackCaptureConfiguration (internal playback capture only) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Optional background check for newer GitHub releases -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Foreground service permissions for MediaProjection internal audio recording -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />

@@ -74,6 +74,7 @@ import com.recordingaudio.saz.model.PlaybackState
 import com.recordingaudio.saz.model.RecordingEntity
 import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
+import com.recordingaudio.saz.model.UpdateCheckResult
 import com.recordingaudio.saz.model.UserSettings
 import com.recordingaudio.saz.storage.RecordingFileManager
 import com.recordingaudio.saz.ui.components.DiagnosticsPanel
@@ -114,6 +115,8 @@ fun HomeScreen(
     onToggleFloatingWaveform: () -> Unit,
     onEnableCapturePreview: () -> Unit = {},
     onStopCapturePreview: () -> Unit = {},
+    updateResult: UpdateCheckResult = UpdateCheckResult(),
+    onOpenUpdateUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scaling = LocalAppScaling.current
@@ -174,7 +177,7 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = "Internal Playback Recorder",
+                                text = stringResource(R.string.app_tagline),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -249,6 +252,57 @@ fun HomeScreen(
                                     contentDescription = "Dismiss message",
                                     tint = MaterialTheme.colorScheme.onBackground,
                                     modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- GitHub Update Banner ---
+            item(key = "update_banner") {
+                val releaseUrl = updateResult.releaseUrl
+                val latestVersion = updateResult.latestVersion
+                AnimatedVisibility(
+                    visible = updateResult.isUpdateAvailable && !releaseUrl.isNullOrBlank() && !latestVersion.isNullOrBlank(),
+                    enter = fadeIn(tween(animMs)),
+                    exit = fadeOut(tween(animMs))
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = StatusEmerald.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, StatusEmerald.copy(alpha = 0.50f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("update_available_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FileDownload,
+                                contentDescription = null,
+                                tint = StatusEmerald,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.update_banner_title, latestVersion.orEmpty()),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { releaseUrl?.let(onOpenUpdateUrl) },
+                                modifier = Modifier.testTag("update_banner_view_button")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.update_banner_action),
+                                    color = StatusEmerald,
+                                    style = MaterialTheme.typography.labelLarge
                                 )
                             }
                         }

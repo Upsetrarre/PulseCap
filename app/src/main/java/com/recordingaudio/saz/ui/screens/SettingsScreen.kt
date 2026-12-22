@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -49,6 +50,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,13 +65,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.recordingaudio.saz.R
 import com.recordingaudio.saz.model.AnimationPreset
+import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.BackgroundTemplate
+import com.recordingaudio.saz.model.BoxColorPreset
 import com.recordingaudio.saz.model.ScalePreset
+import com.recordingaudio.saz.model.UpdateCheckResult
 import com.recordingaudio.saz.model.UserSettings
 import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.ui.components.AudioVisualizationSettingsCard
+import com.recordingaudio.saz.ui.components.BoxStyleSettingsCard
+import com.recordingaudio.saz.ui.components.GitHubUpdatesSettingsCard
+import com.recordingaudio.saz.ui.components.LanguageSettingsCard
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
 import com.recordingaudio.saz.ui.theme.SignalCoral
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -73,11 +86,15 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: UserSettings,
     isOverlayPermissionGranted: Boolean,
+    updateResult: UpdateCheckResult,
     onBack: () -> Unit,
+    onSelectLanguage: (AppLanguage) -> Unit,
     onSelectTemplate: (BackgroundTemplate) -> Unit,
     onPickCustomImage: () -> Unit,
     onRemoveCustomImage: () -> Unit,
     onBlurChange: (Int) -> Unit,
+    onSelectBoxColorPreset: (BoxColorPreset) -> Unit,
+    onBoxBrightnessChange: (Float) -> Unit,
     onSelectAnimation: (AnimationPreset) -> Unit,
     onToggleLowPerfVisualizer: (Boolean) -> Unit,
     onUpdateVisualization: (VisualizationSettings) -> Unit,
@@ -87,6 +104,10 @@ fun SettingsScreen(
     onToggleFloatingControls: (Boolean) -> Unit,
     onToggleFloatingWaveform: (Boolean) -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onSaveUpdateRepo: (String) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onOpenReleaseUrl: (String) -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -97,6 +118,18 @@ fun SettingsScreen(
     val scaling = LocalAppScaling.current
     val uiScale = scaling.uiElementScale
     val appIconSize = (22f * scaling.appIconScale).dp
+
+    // Staged DPI / scale state — applied ONLY when user explicitly taps Done / Selesai
+    var pendingScalePreset by remember(settings.scalePreset) { mutableStateOf(settings.scalePreset) }
+    var pendingAppIconScale by remember(settings.appIconScale) { mutableFloatStateOf(settings.appIconScale) }
+    var pendingAudioIconScale by remember(settings.audioIconScale) { mutableFloatStateOf(settings.audioIconScale) }
+    var pendingFontScale by remember(settings.fontScale) { mutableFloatStateOf(settings.fontScale) }
+    var pendingUiScale by remember(settings.uiElementScale) { mutableFloatStateOf(settings.uiElementScale) }
+    val hasPendingScaleChanges = pendingScalePreset != settings.scalePreset ||
+        abs(pendingAppIconScale - settings.appIconScale) > 0.005f ||
+        abs(pendingAudioIconScale - settings.audioIconScale) > 0.005f ||
+        abs(pendingFontScale - settings.fontScale) > 0.005f ||
+        abs(pendingUiScale - settings.uiElementScale) > 0.005f
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -255,12 +288,30 @@ fun SettingsScreen(
                 }
             }
 
+            // Language Selection (English / Bahasa Indonesia)
+            item(key = "language") {
+                LanguageSettingsCard(
+                    selectedLanguage = settings.language,
+                    onSelectLanguage = onSelectLanguage
+                )
+            }
+
+            // Box Color & Brightness
+            item(key = "box_style") {
+                BoxStyleSettingsCard(
+                    selectedPreset = settings.boxColorPreset,
+                    brightness = settings.boxBrightness,
+                    onSelectPreset = onSelectBoxColorPreset,
+                    onBrightnessChange = onBoxBrightnessChange
+                )
+            }
+
             // 3.2 Animation Settings
             item(key = "animation") {
                 SettingsCard(
                     icon = Icons.Outlined.Animation,
-                    title = "Animations",
-                    subtitle = "Targets device refresh rate without unnecessary background churn"
+                    title = stringResource(R.string.settings_animations_title),
+                    subtitle = stringResource(R.string.settings_animations_subtitle)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         AnimationPreset.entries.forEach { preset ->
@@ -386,12 +437,12 @@ fun SettingsScreen(
                 )
             }
 
-            // 3.4 UI Scaling / DPI Settings
+            // 3.4 UI Scaling / DPI Settings (staged safely until user taps Done / Selesai)
             item(key = "ui_scaling") {
                 SettingsCard(
                     icon = Icons.Outlined.TextFields,
-                    title = "UI Scaling / DPI",
-                    subtitle = "App-local scaling only; system display density stays unchanged"
+                    title = stringResource(R.string.settings_scaling_title),
+                    subtitle = stringResource(R.string.settings_scaling_subtitle)
                 ) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -399,8 +450,17 @@ fun SettingsScreen(
                     ) {
                         ScalePreset.entries.forEach { preset ->
                             FilterChip(
-                                selected = settings.scalePreset == preset,
-                                onClick = { onSelectScalePreset(preset) },
+                                selected = pendingScalePreset == preset,
+                                onClick = {
+                                    pendingScalePreset = preset
+                                    if (preset != ScalePreset.CUSTOM) {
+                                        val safe = preset.factor.coerceIn(0.70f, 1.35f)
+                                        pendingAppIconScale = safe
+                                        pendingAudioIconScale = safe
+                                        pendingFontScale = safe
+                                        pendingUiScale = safe
+                                    }
+                                },
                                 label = { Text(preset.label) },
                                 modifier = Modifier.testTag("scale_preset_${preset.name.lowercase()}")
                             )
@@ -411,36 +471,90 @@ fun SettingsScreen(
 
                     ScaleSliderRow(
                         label = "Application Icons",
-                        value = settings.appIconScale,
+                        value = pendingAppIconScale,
                         testTag = "scale_app_icons_slider",
                         onChange = {
-                            onCustomScaleChange(it, settings.audioIconScale, settings.fontScale, settings.uiElementScale)
+                            pendingScalePreset = ScalePreset.CUSTOM
+                            pendingAppIconScale = it
                         }
                     )
                     ScaleSliderRow(
                         label = "Audio Icons",
-                        value = settings.audioIconScale,
+                        value = pendingAudioIconScale,
                         testTag = "scale_audio_icons_slider",
                         onChange = {
-                            onCustomScaleChange(settings.appIconScale, it, settings.fontScale, settings.uiElementScale)
+                            pendingScalePreset = ScalePreset.CUSTOM
+                            pendingAudioIconScale = it
                         }
                     )
                     ScaleSliderRow(
                         label = "Font Sizes",
-                        value = settings.fontScale,
+                        value = pendingFontScale,
                         testTag = "scale_font_slider",
                         onChange = {
-                            onCustomScaleChange(settings.appIconScale, settings.audioIconScale, it, settings.uiElementScale)
+                            pendingScalePreset = ScalePreset.CUSTOM
+                            pendingFontScale = it.coerceIn(0.70f, 1.35f)
                         }
                     )
                     ScaleSliderRow(
                         label = "General UI Elements",
-                        value = settings.uiElementScale,
+                        value = pendingUiScale,
                         testTag = "scale_ui_slider",
                         onChange = {
-                            onCustomScaleChange(settings.appIconScale, settings.audioIconScale, settings.fontScale, it)
+                            pendingScalePreset = ScalePreset.CUSTOM
+                            pendingUiScale = it
                         }
                     )
+
+                    if (hasPendingScaleChanges) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.settings_scaling_pending),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    pendingScalePreset = settings.scalePreset
+                                    pendingAppIconScale = settings.appIconScale
+                                    pendingAudioIconScale = settings.audioIconScale
+                                    pendingFontScale = settings.fontScale
+                                    pendingUiScale = settings.uiElementScale
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("cancel_dpi_button")
+                            ) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                            Button(
+                                onClick = {
+                                    if (pendingScalePreset != ScalePreset.CUSTOM) {
+                                        onSelectScalePreset(pendingScalePreset)
+                                    } else {
+                                        onCustomScaleChange(
+                                            pendingAppIconScale,
+                                            pendingAudioIconScale,
+                                            pendingFontScale.coerceIn(0.70f, 1.35f),
+                                            pendingUiScale
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("apply_dpi_done_button")
+                            ) {
+                                Text(stringResource(R.string.action_done))
+                            }
+                        }
+                    }
                 }
             }
 
@@ -541,10 +655,23 @@ fun SettingsScreen(
             item(key = "permissions_nav") {
                 NavigationSettingsRow(
                     icon = Icons.Outlined.Security,
-                    title = "Application Permissions",
-                    subtitle = "Microphone, Notifications, Battery usage, Display over other apps",
+                    title = stringResource(R.string.settings_permissions_title),
+                    subtitle = stringResource(R.string.settings_permissions_subtitle),
                     testTag = "open_permissions_button",
                     onClick = onOpenPermissions
+                )
+            }
+
+            // GitHub Releases Background Update Check
+            item(key = "github_updates") {
+                GitHubUpdatesSettingsCard(
+                    autoCheckEnabled = settings.autoCheckUpdates,
+                    repoSlug = settings.updateRepo,
+                    updateResult = updateResult,
+                    onToggleAutoCheck = onToggleAutoCheckUpdates,
+                    onSaveRepo = onSaveUpdateRepo,
+                    onCheckNow = onCheckForUpdates,
+                    onOpenReleaseUrl = onOpenReleaseUrl
                 )
             }
 
@@ -552,8 +679,8 @@ fun SettingsScreen(
             item(key = "logs_nav") {
                 NavigationSettingsRow(
                     icon = Icons.Outlined.Article,
-                    title = "Application Logs",
-                    subtitle = "Local rotating logs in Documents/com.recordingaudio.saz/",
+                    title = stringResource(R.string.settings_logs_title),
+                    subtitle = stringResource(R.string.settings_logs_subtitle),
                     testTag = "settings_open_logs_button",
                     onClick = onOpenLogs
                 )
@@ -563,8 +690,8 @@ fun SettingsScreen(
             item(key = "about_nav") {
                 NavigationSettingsRow(
                     icon = Icons.Outlined.Info,
-                    title = "About PulseCap",
-                    subtitle = "Credits, repository attribution, license, and version",
+                    title = stringResource(R.string.settings_about_title),
+                    subtitle = stringResource(R.string.settings_about_subtitle),
                     testTag = "open_about_button",
                     onClick = onOpenAbout
                 )

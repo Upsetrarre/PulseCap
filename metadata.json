@@ -1,5 +1,5 @@
 {
-  "name": "PulseCap",
+  "name": "Audio Recording",
   "description": "Internal Android audio recorder using MediaProjection and AudioPlaybackCapture with FLAC, MP3, and Opus encoding.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

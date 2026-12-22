@@ -54,7 +54,7 @@ class PulseCapApplication : Application() {
         logManager.log(
             LogSeverity.INFO,
             "App",
-            "PulseCap started | pkg=$packageName | SDK=${Build.VERSION.SDK_INT} | " +
+            "Audio Recording started | pkg=$packageName | SDK=${Build.VERSION.SDK_INT} | " +
                 "ABIs=${Build.SUPPORTED_ABIS.joinToString()} | " +
                 "recAudio=${permissionManager.isRecordAudioGranted()} | " +
                 "notif=${permissionManager.areNotificationsGranted()} | " +

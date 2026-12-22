@@ -18,7 +18,7 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
         assertTrue("Expected non-blank app_name", appName.isNotBlank())
-        assertEquals("PulseCap", appName)
+        assertEquals("Audio Recording", appName)
         assertEquals("com.recordingaudio.saz", context.packageName)
     }
 }

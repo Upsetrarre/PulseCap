@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "PulseCap"
+rootProject.name = "Audio Recording"
 
 include(":app")

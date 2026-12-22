@@ -49,7 +49,8 @@ class AudioSignalAnalyzer(
     minFreqHz: Int = 30,
     maxFreqHz: Int = 18000,
     smoothing: Float = 0.70f,
-    scrollDirection: WaveformScrollDirection = WaveformScrollDirection.RIGHT_TO_LEFT
+    scrollDirection: WaveformScrollDirection = WaveformScrollDirection.RIGHT_TO_LEFT,
+    windowDurationMs: Int = DEFAULT_WINDOW_DURATION_MS
 ) {
     private var activeBarCount: Int = barCount.coerceIn(8, 128)
     private var activeFftSize: Int = normalizeFftSize(fftSize)
@@ -57,6 +58,7 @@ class AudioSignalAnalyzer(
     private var activeMaxFreqHz: Int = maxFreqHz.coerceIn(activeMinFreqHz + 100, (sampleRate / 2).coerceAtLeast(activeMinFreqHz + 100))
     private var activeSmoothing: Float = smoothing.coerceIn(0f, 0.95f)
     private var activeScrollDirection: WaveformScrollDirection = scrollDirection
+    private var activeWindowDurationMs: Int = windowDurationMs.coerceIn(MIN_WINDOW_DURATION_MS, MAX_WINDOW_DURATION_MS)
 
     val barCount: Int get() = activeBarCount
     val fftSize: Int get() = activeFftSize
@@ -64,6 +66,7 @@ class AudioSignalAnalyzer(
     val maxFreqHz: Int get() = activeMaxFreqHz
     val smoothing: Float get() = activeSmoothing
     val scrollDirection: WaveformScrollDirection get() = activeScrollDirection
+    val windowDurationMs: Int get() = activeWindowDurationMs
 
     private var window = buildHannWindow(activeFftSize)
     private var real = FloatArray(activeFftSize)
@@ -71,10 +74,12 @@ class AudioSignalAnalyzer(
     private var magnitudes = FloatArray(activeFftSize / 2)
     private var smoothedBars = FloatArray(activeBarCount) { 0f }
 
-    // Rolling chronological histories: index 0 = oldest, index last = newest
-    private val monoHistory = FloatArray(waveformBarCount) { 0f }
-    private val leftHistory = FloatArray(waveformBarCount) { 0f }
-    private val rightHistory = FloatArray(waveformBarCount) { 0f }
+    // High-capacity rolling chronological histories: index 0 = oldest, index last = newest
+    private val monoHistory = FloatArray(MAX_HISTORY_SLOTS) { 0f }
+    private val leftHistory = FloatArray(MAX_HISTORY_SLOTS) { 0f }
+    private val rightHistory = FloatArray(MAX_HISTORY_SLOTS) { 0f }
+    private var avgChunkDurationMs: Float = (1024f * 1000f / sampleRate.coerceAtLeast(8000)).coerceIn(4f, 100f)
+    private var hasChunkTiming: Boolean = false
 
     private var lastMonoEnv = 0f
     private var lastLeftEnv = 0f
@@ -89,7 +94,8 @@ class AudioSignalAnalyzer(
         val maxFreqHz: Int,
         val barCount: Int,
         val smoothing: Float,
-        val scrollDirection: WaveformScrollDirection
+        val scrollDirection: WaveformScrollDirection,
+        val windowDurationMs: Int
     )
 
     fun updateRuntimeConfig(
@@ -98,7 +104,8 @@ class AudioSignalAnalyzer(
         maxFreqHz: Int = activeMaxFreqHz,
         barCount: Int = activeBarCount,
         smoothing: Float = activeSmoothing,
-        scrollDirection: WaveformScrollDirection = activeScrollDirection
+        scrollDirection: WaveformScrollDirection = activeScrollDirection,
+        windowDurationMs: Int = activeWindowDurationMs
     ) {
         pendingConfig = SpectrumRuntimeConfig(
             fftSize = normalizeFftSize(fftSize),
@@ -106,7 +113,8 @@ class AudioSignalAnalyzer(
             maxFreqHz = maxFreqHz.coerceAtLeast(minFreqHz + 100),
             barCount = barCount.coerceIn(8, 128),
             smoothing = smoothing.coerceIn(0f, 0.95f),
-            scrollDirection = scrollDirection
+            scrollDirection = scrollDirection,
+            windowDurationMs = windowDurationMs.coerceIn(MIN_WINDOW_DURATION_MS, MAX_WINDOW_DURATION_MS)
         )
     }
 
@@ -122,6 +130,7 @@ class AudioSignalAnalyzer(
         activeMaxFreqHz = clampedMax
         activeSmoothing = cfg.smoothing
         activeScrollDirection = cfg.scrollDirection
+        activeWindowDurationMs = cfg.windowDurationMs
 
         if (cfg.fftSize != activeFftSize) {
             activeFftSize = cfg.fftSize
@@ -141,6 +150,8 @@ class AudioSignalAnalyzer(
         monoHistory.fill(0f)
         leftHistory.fill(0f)
         rightHistory.fill(0f)
+        hasChunkTiming = false
+        avgChunkDurationMs = (1024f * 1000f / sampleRate.coerceAtLeast(8000)).coerceIn(4f, 100f)
         lastMonoEnv = 0f
         lastLeftEnv = 0f
         lastRightEnv = 0f
@@ -228,6 +239,16 @@ class AudioSignalAnalyzer(
         lastLeftEnv = smoothValue(lastLeftEnv, targetLeft, interpolate, WAVEFORM_ATTACK, WAVEFORM_DECAY)
         lastRightEnv = if (ch < 2) lastLeftEnv else smoothValue(lastRightEnv, targetRight, interpolate, WAVEFORM_ATTACK, WAVEFORM_DECAY)
 
+        if (frames > 0) {
+            val chunkMs = (frames * 1000f / sampleRate.coerceAtLeast(8000)).coerceIn(4f, 100f)
+            avgChunkDurationMs = if (hasChunkTiming) {
+                avgChunkDurationMs * 0.8f + chunkMs * 0.2f
+            } else {
+                hasChunkTiming = true
+                chunkMs
+            }
+        }
+
         if (!interpolate && (allZero || isSilent)) {
             monoHistory.fill(0f)
             leftHistory.fill(0f)
@@ -238,9 +259,11 @@ class AudioSignalAnalyzer(
             pushChronological(rightHistory, if (ch < 2) lastLeftEnv else lastRightEnv)
         }
 
-        val orderedMono = orderHistory(monoHistory, activeScrollDirection)
-        val orderedLeft = orderHistory(leftHistory, activeScrollDirection)
-        val orderedRight = orderHistory(rightHistory, activeScrollDirection)
+        val windowChunks = (activeWindowDurationMs / avgChunkDurationMs)
+            .coerceIn(2f, MAX_HISTORY_SLOTS.toFloat())
+        val orderedMono = orderHistory(resampleWindow(monoHistory, windowChunks, waveformBarCount), activeScrollDirection)
+        val orderedLeft = orderHistory(resampleWindow(leftHistory, windowChunks, waveformBarCount), activeScrollDirection)
+        val orderedRight = orderHistory(resampleWindow(rightHistory, windowChunks, waveformBarCount), activeScrollDirection)
 
         // --- Configurable Radix-2 FFT Frequency Spectrum ---
         real.fill(0f)
@@ -368,12 +391,34 @@ class AudioSignalAnalyzer(
         history[history.size - 1] = sample
     }
 
+    /** Linearly resamples the trailing [windowChunks] chronological samples into [outCount] bars. */
+    private fun resampleWindow(history: FloatArray, windowChunks: Float, outCount: Int): FloatArray {
+        val out = FloatArray(outCount)
+        if (history.isEmpty() || outCount <= 0) return out
+        val newestIdx = (history.size - 1).toFloat()
+        val span = (windowChunks - 1f).coerceIn(1f, newestIdx)
+        val oldestIdx = newestIdx - span
+        val denom = (outCount - 1).coerceAtLeast(1).toFloat()
+        for (i in 0 until outCount) {
+            val pos = (oldestIdx + (i / denom) * span).coerceIn(0f, newestIdx)
+            val lo = pos.toInt()
+            val hi = (lo + 1).coerceAtMost(history.size - 1)
+            val frac = pos - lo
+            out[i] = history[lo] + (history[hi] - history[lo]) * frac
+        }
+        return out
+    }
+
     private fun buildHannWindow(size: Int): FloatArray = FloatArray(size) { i ->
         (0.5 * (1.0 - cos(2.0 * PI * i / (size - 1).coerceAtLeast(1)))).toFloat()
     }
 
     companion object {
         const val DEFAULT_WAVEFORM_BAR_COUNT = 28
+        const val DEFAULT_WINDOW_DURATION_MS = 600
+        const val MIN_WINDOW_DURATION_MS = 200
+        const val MAX_WINDOW_DURATION_MS = 1000
+        private const val MAX_HISTORY_SLOTS = 128
         const val DEFAULT_SILENCE_THRESHOLD_RMS = 0.0005f // ~ -66 dBFS
         const val MIN_DB = -96f
         const val SPECTRUM_FLOOR_DB = -72f

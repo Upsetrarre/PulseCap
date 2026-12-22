@@ -32,6 +32,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.recordingaudio.saz.MainActivity
 import com.recordingaudio.saz.logging.LogManager
+import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.CaptureSignalState
 import com.recordingaudio.saz.model.LogSeverity
 import com.recordingaudio.saz.model.RecordingSnapshot
@@ -96,6 +97,7 @@ class FloatingControlManager(
     private var stopBtn: CircularActionButton? = null
     private var waveformBtn: CircularActionButton? = null
     private var isExpanded: Boolean = false
+    private var isCollapsing: Boolean = false
 
     // Compact floating waveform state (independent of bubble)
     private var waveformWindowView: FrameLayout? = null
@@ -231,7 +233,7 @@ class FloatingControlManager(
         val bubbleCircle = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(bubbleSizePx, bubbleSizePx)
             elevation = dp(8).toFloat()
-            contentDescription = "PulseCap recording controls"
+            contentDescription = "Audio Recording controls"
         }
 
         val ringBg = GradientDrawable().apply {
@@ -513,7 +515,7 @@ class FloatingControlManager(
         val container = FrameLayout(context).apply {
             setPadding(dp(10), dp(6), dp(10), dp(6))
             elevation = dp(6).toFloat()
-            contentDescription = "PulseCap live floating waveform (drag to move)"
+            contentDescription = "Audio Recording live floating waveform (drag to move)"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
@@ -638,6 +640,17 @@ class FloatingControlManager(
             removeWaveformOnly()
             return
         }
+        val timing = animationTimingForPreset(lastSnapshot.animationPreset)
+        container.alpha = 0f
+        container.scaleX = if (timing.overshoot) 0.90f else 0.96f
+        container.scaleY = if (timing.overshoot) 0.90f else 0.96f
+        container.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(timing.openDurationMs)
+            .setInterpolator(if (timing.overshoot) OvershootInterpolator(0.85f) else DecelerateInterpolator())
+            .start()
         logManager.log(
             LogSeverity.INFO,
             "Overlay",
@@ -655,7 +668,7 @@ class FloatingControlManager(
             return
         }
 
-        collapseMenu()
+        collapseMenu(animated = false)
 
         val bounds = safeBounds()
         val bubbleSizePx = dp(BUBBLE_SIZE_DP)
@@ -817,6 +830,7 @@ class FloatingControlManager(
             onAction(AudioRecordingService.ACTION_TOGGLE_FLOATING_WAVEFORM)
         }
 
+        val timing = animationTimingForPreset(lastSnapshot.animationPreset)
         val actionButtons = listOf(btnStartResume, btnPause, btnStop, btnWaveform)
         actionButtons.forEachIndexed { idx, btn ->
             val (ox, oy) = offsets[idx]
@@ -829,8 +843,8 @@ class FloatingControlManager(
                 topMargin = targetY
             }
             btn.elevation = dp(12).toFloat()
-            btn.scaleX = 0.55f
-            btn.scaleY = 0.55f
+            btn.scaleX = timing.startScale
+            btn.scaleY = timing.startScale
             btn.alpha = 0f
             menuContainer.addView(btn)
             btn.bringToFront()
@@ -854,33 +868,78 @@ class FloatingControlManager(
         stopBtn = btnStop
         waveformBtn = btnWaveform
         isExpanded = true
+        isCollapsing = false
 
         val backdropAdded = addWindowSafely(wm, backdrop, backdropLp)
         val menuAdded = backdropAdded && addWindowSafely(wm, menuContainer, menuLp)
         if (!menuAdded) {
-            collapseMenu()
+            collapseMenu(animated = false)
             return
         }
 
         // Hide single collapsed bubble while radial menu replaces it visually
         bubbleView?.visibility = View.INVISIBLE
         updateRadialMenuVisuals(lastSnapshot)
-        logManager.log(LogSeverity.INFO, "Overlay", "Radial menu opened (rightSide=$isRightSide)")
+        logManager.log(
+            LogSeverity.INFO,
+            "Overlay",
+            "Radial menu opened (rightSide=$isRightSide, anim=${lastSnapshot.animationPreset.name}, ${timing.openDurationMs}ms)"
+        )
 
-        val overshoot = OvershootInterpolator(1.08f)
+        val interp = if (timing.overshoot) OvershootInterpolator(1.08f) else DecelerateInterpolator()
+        anchorView.alpha = 0f
+        anchorView.animate().alpha(1f).setDuration((timing.openDurationMs * 0.7f).toLong().coerceAtLeast(45L)).start()
         actionButtons.forEachIndexed { idx, btn ->
             btn.animate()
                 .scaleX(1f)
                 .scaleY(1f)
                 .alpha(if (btn.isEnabled) 1f else 0.55f)
-                .setStartDelay(idx * 18L)
-                .setDuration(140L)
-                .setInterpolator(overshoot)
+                .setStartDelay(idx * timing.staggerMs)
+                .setDuration(timing.openDurationMs)
+                .setInterpolator(interp)
                 .start()
         }
     }
 
-    fun collapseMenu() {
+    fun collapseMenu(animated: Boolean = true) {
+        val mv = menuView
+        val bv = backdropView
+        if (mv == null && bv == null) {
+            isExpanded = false
+            isCollapsing = false
+            if (!isDisposed) bubbleView?.visibility = View.VISIBLE
+            return
+        }
+        val buttons = listOfNotNull(startResumeBtn, pauseBtn, stopBtn, waveformBtn)
+        if (!animated || isDisposed || mv == null) {
+            buttons.forEach { it.animate().cancel() }
+            mv?.animate()?.cancel()
+            finalizeCollapseImmediate()
+            return
+        }
+        if (isCollapsing) return
+        isCollapsing = true
+        val timing = animationTimingForPreset(lastSnapshot.animationPreset)
+        buttons.forEachIndexed { idx, btn ->
+            btn.animate().cancel()
+            btn.animate()
+                .scaleX(timing.startScale)
+                .scaleY(timing.startScale)
+                .alpha(0f)
+                .setStartDelay(if (timing.staggerMs > 0L) (buttons.size - 1 - idx) * (timing.staggerMs / 2L) else 0L)
+                .setDuration(timing.closeDurationMs)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
+        mv.animate().cancel()
+        mv.animate()
+            .alpha(0f)
+            .setDuration(timing.closeDurationMs + timing.staggerMs)
+            .withEndAction { finalizeCollapseImmediate() }
+            .start()
+    }
+
+    private fun finalizeCollapseImmediate() {
         val mv = menuView
         val bv = backdropView
         menuView = null
@@ -890,6 +949,7 @@ class FloatingControlManager(
         stopBtn = null
         waveformBtn = null
         isExpanded = false
+        isCollapsing = false
         mv?.let { removeWindowSafely(it, "menu") }
         bv?.let { removeWindowSafely(it, "backdrop") }
         if (!isDisposed) {
@@ -998,9 +1058,10 @@ class FloatingControlManager(
             onComplete(targetX, targetY)
             return
         }
+        val timing = animationTimingForPreset(lastSnapshot.animationPreset)
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = SNAP_ANIM_DURATION_MS
-            interpolator = OvershootInterpolator(0.55f)
+            duration = timing.snapDurationMs
+            interpolator = if (timing.overshoot) OvershootInterpolator(0.55f) else DecelerateInterpolator()
             addUpdateListener { va ->
                 val f = va.animatedFraction
                 val rawX = (startX + (targetX - startX) * f).roundToInt()
@@ -1030,7 +1091,7 @@ class FloatingControlManager(
         runOnMain {
             bubbleSnapAnimator?.cancel()
             bubbleSnapAnimator = null
-            collapseMenu()
+            collapseMenu(animated = false)
             removeBubbleOnly()
         }
     }
@@ -1049,7 +1110,7 @@ class FloatingControlManager(
             bubbleSnapAnimator = null
             waveformSnapAnimator?.cancel()
             waveformSnapAnimator = null
-            collapseMenu()
+            collapseMenu(animated = false)
             removeBubbleOnly()
             removeWaveformOnly()
             // Sweep any stray tracked window so zero orphan overlays can ever remain
@@ -1164,6 +1225,15 @@ class FloatingControlManager(
         val height: Int get() = (bottom - top).coerceAtLeast(1)
     }
 
+    data class PopupAnimationTiming(
+        val openDurationMs: Long,
+        val closeDurationMs: Long,
+        val staggerMs: Long,
+        val snapDurationMs: Long,
+        val overshoot: Boolean,
+        val startScale: Float
+    )
+
     companion object {
         const val BUBBLE_SIZE_DP = 52
         const val ACTION_BTN_HIT_SIZE_DP = 48
@@ -1172,7 +1242,33 @@ class FloatingControlManager(
         const val EDGE_MARGIN_DP = 8
         const val TOP_SAFE_INSET_DP = 36
         const val WAVEFORM_DOCK_THRESHOLD_DP = 48
-        private const val SNAP_ANIM_DURATION_MS = 190L
+
+        fun animationTimingForPreset(preset: AnimationPreset): PopupAnimationTiming = when (preset) {
+            AnimationPreset.HIGH -> PopupAnimationTiming(
+                openDurationMs = 200L,
+                closeDurationMs = 150L,
+                staggerMs = 18L,
+                snapDurationMs = 220L,
+                overshoot = true,
+                startScale = 0.45f
+            )
+            AnimationPreset.BETTER -> PopupAnimationTiming(
+                openDurationMs = 165L,
+                closeDurationMs = 120L,
+                staggerMs = 14L,
+                snapDurationMs = 180L,
+                overshoot = true,
+                startScale = 0.58f
+            )
+            AnimationPreset.SAVE_POWER -> PopupAnimationTiming(
+                openDurationMs = 85L,
+                closeDurationMs = 60L,
+                staggerMs = 0L,
+                snapDurationMs = 110L,
+                overshoot = false,
+                startScale = 0.85f
+            )
+        }
 
         /** Returns 4 non-overlapping radial (dx, dy) offsets facing inward from the nearest screen edge. */
         fun computeRadialOffsets(isRightSide: Boolean, radiusPx: Float): List<Pair<Float, Float>> {

@@ -30,7 +30,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.recordingaudio.saz.R
 import com.recordingaudio.saz.model.FrequencyUnit
 import com.recordingaudio.saz.model.VisualizationColorPreset
 import com.recordingaudio.saz.model.VisualizationMode
@@ -80,12 +82,12 @@ fun AudioVisualizationSettingsCard(
                 )
                 Column {
                     Text(
-                        text = "Audio Visualization",
+                        text = stringResource(R.string.vis_title),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Applies live to main and floating surfaces without restarting capture",
+                        text = stringResource(R.string.vis_subtitle),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -94,7 +96,7 @@ fun AudioVisualizationSettingsCard(
 
             // Visualization Mode Selector
             Text(
-                text = "Mode",
+                text = stringResource(R.string.vis_mode),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
@@ -112,10 +114,10 @@ fun AudioVisualizationSettingsCard(
                 }
             }
 
-            // Scroll Direction (Time-Domain & Stereo Waveform modes only)
+            // Scroll Direction & Duration (Time-Domain & Stereo Waveform modes only)
             if (visualization.mode != VisualizationMode.FREQUENCY_SPECTRUM) {
                 Text(
-                    text = "Scroll Direction",
+                    text = stringResource(R.string.vis_scroll_direction),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -134,12 +136,26 @@ fun AudioVisualizationSettingsCard(
                 }
                 Text(
                     text = if (visualization.scrollDirection == WaveformScrollDirection.RIGHT_TO_LEFT) {
-                        "New samples enter from the right and scroll left."
+                        stringResource(R.string.vis_scroll_rtl_hint)
                     } else {
-                        "New samples enter from the left and scroll right."
+                        stringResource(R.string.vis_scroll_ltr_hint)
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                val windowSecText = "${String.format(Locale.US, "%.2f", visualization.waveformWindowMs / 1000f)}s (${visualization.waveformWindowMs} ms)"
+                VisSliderRow(
+                    label = stringResource(R.string.vis_scroll_duration),
+                    valueText = windowSecText,
+                    value = visualization.waveformWindowMs.toFloat(),
+                    range = VisualizationSettings.MIN_WINDOW_MS.toFloat()..VisualizationSettings.MAX_WINDOW_MS.toFloat(),
+                    testTag = "vis_window_duration_slider",
+                    onChange = { raw ->
+                        val snapped = ((raw / 50f).roundToInt() * 50)
+                            .coerceIn(VisualizationSettings.MIN_WINDOW_MS, VisualizationSettings.MAX_WINDOW_MS)
+                        onUpdate(visualization.copy(waveformWindowMs = snapped))
+                    }
                 )
             } else {
                 // Frequency Spectrum FFT settings
@@ -234,7 +250,7 @@ fun AudioVisualizationSettingsCard(
 
             // Shared appearance tuning
             VisSliderRow(
-                label = "Bar Thickness",
+                label = stringResource(R.string.vis_thickness),
                 valueText = "${String.format(Locale.US, "%.1f", visualization.waveformThickness)}x",
                 value = visualization.waveformThickness,
                 range = 0.5f..1.8f,
@@ -243,7 +259,7 @@ fun AudioVisualizationSettingsCard(
             )
 
             VisSliderRow(
-                label = "Amplitude Scale",
+                label = stringResource(R.string.vis_scale),
                 valueText = "${String.format(Locale.US, "%.1f", visualization.waveformAmplitudeScale)}x",
                 value = visualization.waveformAmplitudeScale,
                 range = 0.5f..2.5f,
@@ -252,7 +268,7 @@ fun AudioVisualizationSettingsCard(
             )
 
             VisSliderRow(
-                label = "Background Opacity",
+                label = stringResource(R.string.vis_bg_opacity),
                 valueText = "${(visualization.backgroundOpacity * 100f).roundToInt()}%",
                 value = visualization.backgroundOpacity,
                 range = 0.10f..0.95f,
@@ -261,7 +277,7 @@ fun AudioVisualizationSettingsCard(
             )
 
             Text(
-                text = "Visualization Color",
+                text = stringResource(R.string.vis_color),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )

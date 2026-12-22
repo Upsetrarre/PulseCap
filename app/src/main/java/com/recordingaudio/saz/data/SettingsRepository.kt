@@ -9,11 +9,14 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.recordingaudio.saz.model.AnimationPreset
+import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.AudioQualityPreset
 import com.recordingaudio.saz.model.BackgroundTemplate
+import com.recordingaudio.saz.model.BoxColorPreset
 import com.recordingaudio.saz.model.FrequencyUnit
 import com.recordingaudio.saz.model.ScalePreset
 import com.recordingaudio.saz.model.UserSettings
@@ -55,6 +58,7 @@ class SettingsRepository(private val context: Context) {
         val LOW_PERF_VISUALIZER = booleanPreferencesKey("low_perf_visualizer")
         val VIS_MODE = stringPreferencesKey("vis_mode")
         val VIS_SCROLL_DIR = stringPreferencesKey("vis_scroll_direction")
+        val VIS_WAVE_WINDOW_MS = intPreferencesKey("vis_waveform_window_ms")
         val VIS_FFT_SIZE = intPreferencesKey("vis_fft_size")
         val VIS_FREQ_MIN = intPreferencesKey("vis_freq_min_hz")
         val VIS_FREQ_MAX = intPreferencesKey("vis_freq_max_hz")
@@ -65,6 +69,14 @@ class SettingsRepository(private val context: Context) {
         val VIS_WAVE_SCALE = floatPreferencesKey("vis_wave_scale")
         val VIS_COLOR = stringPreferencesKey("vis_color_preset")
         val VIS_BG_OPACITY = floatPreferencesKey("vis_bg_opacity")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val BOX_COLOR_PRESET = stringPreferencesKey("box_color_preset")
+        val BOX_BRIGHTNESS = floatPreferencesKey("box_brightness")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val UPDATE_REPO = stringPreferencesKey("update_repo")
+        val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
+        val LATEST_KNOWN_VERSION = stringPreferencesKey("latest_known_version")
+        val LATEST_RELEASE_URL = stringPreferencesKey("latest_release_url")
     }
 
     val settings: Flow<UserSettings> = context.pulseCapDataStore.data
@@ -84,12 +96,15 @@ class SettingsRepository(private val context: Context) {
                 backgroundTemplate = effectiveTemplate,
                 customBackgroundPath = validBgPath,
                 backgroundBlurPercent = (prefs[Keys.BACKGROUND_BLUR] ?: 25).coerceIn(0, 100),
+                boxColorPreset = enumOrDefault(prefs[Keys.BOX_COLOR_PRESET], BoxColorPreset.DEFAULT),
+                boxBrightness = (prefs[Keys.BOX_BRIGHTNESS] ?: 0.85f).coerceIn(0.20f, 1.0f),
+                language = enumOrDefault(prefs[Keys.APP_LANGUAGE], AppLanguage.SYSTEM),
                 animationPreset = enumOrDefault(prefs[Keys.ANIMATION_PRESET], AnimationPreset.BETTER),
                 audioQualityPreset = enumOrDefault(prefs[Keys.AUDIO_QUALITY], AudioQualityPreset.LOSSLESS),
                 scalePreset = enumOrDefault(prefs[Keys.SCALE_PRESET], ScalePreset.NORMAL),
                 appIconScale = (prefs[Keys.APP_ICON_SCALE] ?: 1.0f).coerceIn(0.70f, 1.40f),
                 audioIconScale = (prefs[Keys.AUDIO_ICON_SCALE] ?: 1.0f).coerceIn(0.70f, 1.40f),
-                fontScale = (prefs[Keys.FONT_SCALE] ?: 1.0f).coerceIn(0.70f, 1.40f),
+                fontScale = (prefs[Keys.FONT_SCALE] ?: 1.0f).coerceIn(0.70f, 1.35f),
                 uiElementScale = (prefs[Keys.UI_ELEMENT_SCALE] ?: 1.0f).coerceIn(0.70f, 1.40f),
                 floatingControlsEnabled = prefs[Keys.FLOATING_CONTROLS] ?: false,
                 floatingWaveformVisible = prefs[Keys.FLOATING_WAVEFORM] ?: false,
@@ -98,9 +113,16 @@ class SettingsRepository(private val context: Context) {
                 waveformPosX = prefs[Keys.WAVEFORM_POS_X] ?: -1,
                 waveformPosY = prefs[Keys.WAVEFORM_POS_Y] ?: -1,
                 lowPerformanceVisualizer = prefs[Keys.LOW_PERF_VISUALIZER] ?: false,
+                autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+                updateRepo = prefs[Keys.UPDATE_REPO]?.takeIf { it.isNotBlank() } ?: "Upsetrarre/Unknown",
+                lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
+                latestKnownVersion = prefs[Keys.LATEST_KNOWN_VERSION],
+                latestReleaseUrl = prefs[Keys.LATEST_RELEASE_URL],
                 visualization = VisualizationSettings(
                     mode = enumOrDefault(prefs[Keys.VIS_MODE], VisualizationMode.TIME_DOMAIN_WAVEFORM),
                     scrollDirection = enumOrDefault(prefs[Keys.VIS_SCROLL_DIR], WaveformScrollDirection.RIGHT_TO_LEFT),
+                    waveformWindowMs = (prefs[Keys.VIS_WAVE_WINDOW_MS] ?: VisualizationSettings.DEFAULT_WINDOW_MS)
+                        .coerceIn(VisualizationSettings.MIN_WINDOW_MS, VisualizationSettings.MAX_WINDOW_MS),
                     fftSize = (prefs[Keys.VIS_FFT_SIZE] ?: 1024).let {
                         if (it in VisualizationSettings.ALLOWED_FFT_SIZES) it else 1024
                     },
@@ -234,6 +256,10 @@ class SettingsRepository(private val context: Context) {
         context.pulseCapDataStore.edit { prefs ->
             prefs[Keys.VIS_MODE] = vis.mode.name
             prefs[Keys.VIS_SCROLL_DIR] = vis.scrollDirection.name
+            prefs[Keys.VIS_WAVE_WINDOW_MS] = vis.waveformWindowMs.coerceIn(
+                VisualizationSettings.MIN_WINDOW_MS,
+                VisualizationSettings.MAX_WINDOW_MS
+            )
             prefs[Keys.VIS_FFT_SIZE] = safeFft
             prefs[Keys.VIS_FREQ_MIN] = safeMin
             prefs[Keys.VIS_FREQ_MAX] = safeMax
@@ -244,6 +270,34 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.VIS_WAVE_SCALE] = vis.waveformAmplitudeScale.coerceIn(0.5f, 2.5f)
             prefs[Keys.VIS_COLOR] = vis.colorPreset.name
             prefs[Keys.VIS_BG_OPACITY] = vis.backgroundOpacity.coerceIn(0.10f, 0.95f)
+        }
+    }
+
+    suspend fun setAppLanguage(language: AppLanguage) {
+        context.pulseCapDataStore.edit { it[Keys.APP_LANGUAGE] = language.name }
+    }
+
+    suspend fun setBoxColorPreset(preset: BoxColorPreset) {
+        context.pulseCapDataStore.edit { it[Keys.BOX_COLOR_PRESET] = preset.name }
+    }
+
+    suspend fun setBoxBrightness(brightness: Float) {
+        context.pulseCapDataStore.edit { it[Keys.BOX_BRIGHTNESS] = brightness.coerceIn(0.20f, 1.0f) }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.pulseCapDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setUpdateRepo(repo: String) {
+        context.pulseCapDataStore.edit { it[Keys.UPDATE_REPO] = repo.trim().ifEmpty { "Upsetrarre/Unknown" } }
+    }
+
+    suspend fun saveUpdateCheckOutcome(checkedAtMs: Long, latestVersion: String?, releaseUrl: String?) {
+        context.pulseCapDataStore.edit { prefs ->
+            prefs[Keys.LAST_UPDATE_CHECK_MS] = checkedAtMs
+            if (latestVersion != null) prefs[Keys.LATEST_KNOWN_VERSION] = latestVersion
+            if (releaseUrl != null) prefs[Keys.LATEST_RELEASE_URL] = releaseUrl
         }
     }
 

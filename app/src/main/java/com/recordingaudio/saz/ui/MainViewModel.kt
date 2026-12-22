@@ -6,10 +6,13 @@ import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.recordingaudio.saz.BuildConfig
 import com.recordingaudio.saz.PulseCapApplication
 import com.recordingaudio.saz.model.AnimationPreset
+import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.AudioQualityPreset
 import com.recordingaudio.saz.model.BackgroundTemplate
+import com.recordingaudio.saz.model.BoxColorPreset
 import com.recordingaudio.saz.model.CodecCapability
 import com.recordingaudio.saz.model.LogEntity
 import com.recordingaudio.saz.model.LogSeverity
@@ -19,9 +22,11 @@ import com.recordingaudio.saz.model.RecordingEntity
 import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
 import com.recordingaudio.saz.model.ScalePreset
+import com.recordingaudio.saz.model.UpdateCheckResult
 import com.recordingaudio.saz.model.UserSettings
 import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.service.AudioRecordingService
+import com.recordingaudio.saz.update.UpdateChecker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -76,12 +81,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    private val _updateState = MutableStateFlow(UpdateCheckResult(currentVersion = BuildConfig.VERSION_NAME))
+    val updateState: StateFlow<UpdateCheckResult> = _updateState.asStateFlow()
+
     var hasAttemptedAutoPreview: Boolean = false
     var userDeclinedProjection: Boolean = false
 
     init {
         refreshCodecCapabilities()
         refreshPermissions()
+        maybeAutoCheckUpdates()
     }
 
     fun navigateTo(screen: AppScreen) {
@@ -267,15 +276,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAnimationPreset(preset: AnimationPreset) {
         viewModelScope.launch {
             app.settingsRepository.setAnimationPreset(preset)
-            notifyServicePreferences(preset.waveformIntervalMs, settings.value.lowPerformanceVisualizer)
+            notifyServicePreferences(preset, settings.value.lowPerformanceVisualizer)
         }
     }
 
     fun setLowPerformanceVisualizer(enabled: Boolean) {
         viewModelScope.launch {
             app.settingsRepository.setLowPerformanceVisualizer(enabled)
-            notifyServicePreferences(settings.value.animationPreset.waveformIntervalMs, enabled)
+            notifyServicePreferences(settings.value.animationPreset, enabled)
             app.logManager.log(LogSeverity.INFO, "Settings", "Low-performance visualizer set to $enabled")
+        }
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        viewModelScope.launch {
+            app.settingsRepository.setAppLanguage(language)
+        }
+    }
+
+    fun setBoxColorPreset(preset: BoxColorPreset) {
+        viewModelScope.launch {
+            app.settingsRepository.setBoxColorPreset(preset)
+        }
+    }
+
+    fun setBoxBrightness(brightness: Float) {
+        viewModelScope.launch {
+            app.settingsRepository.setBoxBrightness(brightness)
+        }
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch {
+            app.settingsRepository.setAutoCheckUpdates(enabled)
+        }
+    }
+
+    fun setUpdateRepo(repo: String) {
+        viewModelScope.launch {
+            app.settingsRepository.setUpdateRepo(repo)
+        }
+    }
+
+    fun maybeAutoCheckUpdates() {
+        viewModelScope.launch {
+            val saved = app.settingsRepository.getCurrent()
+            if (!saved.autoCheckUpdates) return@launch
+            val now = System.currentTimeMillis()
+            if (now - saved.lastUpdateCheckMs < UpdateChecker.AUTO_CHECK_COOLDOWN_MS) {
+                val known = saved.latestKnownVersion
+                if (!known.isNullOrBlank() && UpdateChecker.isNewerVersion(known, BuildConfig.VERSION_NAME)) {
+                    _updateState.value = UpdateCheckResult(
+                        currentVersion = BuildConfig.VERSION_NAME,
+                        latestVersion = known,
+                        releaseUrl = saved.latestReleaseUrl,
+                        isUpdateAvailable = true,
+                        checkedAtMs = saved.lastUpdateCheckMs
+                    )
+                }
+                return@launch
+            }
+            checkForUpdates(manual = false)
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (_updateState.value.isChecking) return
+        viewModelScope.launch {
+            val saved = app.settingsRepository.getCurrent()
+            _updateState.value = _updateState.value.copy(isChecking = true, errorMessage = null)
+            val result = UpdateChecker.checkLatestRelease(saved.updateRepo, BuildConfig.VERSION_NAME)
+            _updateState.value = result
+            app.settingsRepository.saveUpdateCheckOutcome(
+                checkedAtMs = result.checkedAtMs,
+                latestVersion = result.latestVersion,
+                releaseUrl = result.releaseUrl
+            )
+            if (result.isUpdateAvailable) {
+                app.logManager.log(LogSeverity.INFO, "Updater", "New version found on GitHub: ${result.latestVersion}")
+                UpdateChecker.notifyUpdateIfAllowed(app, result)
+                if (manual) {
+                    _toastMessage.value = "Update available: ${result.latestVersion}"
+                }
+            } else if (manual) {
+                _toastMessage.value = result.errorMessage ?: "Up to date (v${BuildConfig.VERSION_NAME})"
+            }
         }
     }
 
@@ -298,14 +383,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun notifyServicePreferences(intervalMs: Long, lowPerf: Boolean) {
-        if (recordingSnapshot.value.isCaptureActive || recordingSnapshot.value.state != RecordingState.IDLE) {
+    private fun notifyServicePreferences(preset: AnimationPreset, lowPerf: Boolean) {
+        if (recordingSnapshot.value.isCaptureActive ||
+            recordingSnapshot.value.isOverlayVisible ||
+            recordingSnapshot.value.state != RecordingState.IDLE
+        ) {
             runCatching {
                 app.startService(
                     Intent(app, AudioRecordingService::class.java).apply {
                         action = AudioRecordingService.ACTION_UPDATE_PREFERENCES
-                        putExtra(AudioRecordingService.EXTRA_INTERVAL_MS, intervalMs)
+                        putExtra(AudioRecordingService.EXTRA_INTERVAL_MS, preset.waveformIntervalMs)
                         putExtra(AudioRecordingService.EXTRA_LOW_PERF, lowPerf)
+                        putExtra(AudioRecordingService.EXTRA_ANIMATION_PRESET, preset.name)
                     }
                 )
             }
@@ -325,11 +414,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyScalePreset(preset: ScalePreset) {
-        viewModelScope.launch { app.settingsRepository.applyScalePreset(preset) }
+        viewModelScope.launch {
+            app.settingsRepository.applyScalePreset(preset)
+            _toastMessage.value = "DPI applied: ${preset.label}"
+        }
     }
 
     fun setCustomScales(appIcon: Float, audioIcon: Float, font: Float, ui: Float) {
-        viewModelScope.launch { app.settingsRepository.setCustomScales(appIcon, audioIcon, font, ui) }
+        viewModelScope.launch {
+            app.settingsRepository.setCustomScales(appIcon, audioIcon, font, ui)
+            _toastMessage.value = "Custom DPI applied"
+        }
     }
 
     fun setFloatingControlsEnabled(enabled: Boolean) {
@@ -376,7 +471,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (settings.value.floatingControlsEnabled) {
             sendServiceAction(AudioRecordingService.ACTION_SHOW_OVERLAY)
         }
-        if (settings.value.floatingWaveformVisible) {
+        if (settings.value.floatingWaveformVisible && recordingSnapshot.value.isCaptureActive) {
             runCatching {
                 app.startService(
                     Intent(app, AudioRecordingService::class.java).apply {

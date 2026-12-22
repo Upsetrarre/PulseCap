@@ -6,7 +6,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -30,6 +32,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,13 +42,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.LogSeverity
 import com.recordingaudio.saz.model.RecordingEntity
 import com.recordingaudio.saz.permissions.PermissionManager
+import com.recordingaudio.saz.update.UpdateChecker
+import java.util.Locale
 import com.recordingaudio.saz.ui.AppScreen
 import com.recordingaudio.saz.ui.MainViewModel
 import com.recordingaudio.saz.ui.components.AudioQualityDialog
@@ -110,6 +118,7 @@ private fun PulseCapRoot(
     val capabilities by viewModel.codecCapabilities.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val toastMsg by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -332,6 +341,35 @@ private fun PulseCapRoot(
         }
     }
 
+    fun openReleaseUrl(rawUrl: String) {
+        val safeUrl = UpdateChecker.safeReleaseUrl(rawUrl, settings.updateRepo)
+        runCatching {
+            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
+        }.onFailure { err ->
+            scope.launch { snackbarHostState.showSnackbar("Unable to open link: ${err.message}") }
+        }
+    }
+
+    val localizedContext = remember(activity, settings.language) {
+        if (settings.language == AppLanguage.SYSTEM) {
+            activity
+        } else {
+            val locale = Locale.forLanguageTag(settings.language.languageTag)
+            val config = Configuration(activity.resources.configuration).apply {
+                setLocale(locale)
+                setLayoutDirection(locale)
+            }
+            activity.createConfigurationContext(config)
+        }
+    }
+    val localizedConfiguration = remember(localizedContext) {
+        localizedContext.resources.configuration
+    }
+
+    CompositionLocalProvider(
+        LocalContext provides localizedContext,
+        LocalConfiguration provides localizedConfiguration
+    ) {
     PulseCapTheme(settings = settings) {
         StudioBackground(settings = settings) {
             Scaffold(
@@ -396,13 +434,17 @@ private fun PulseCapRoot(
                                 }
                             },
                             onEnableCapturePreview = { requestEnablePreview() },
-                            onStopCapturePreview = { viewModel.stopCapturePreview() }
+                            onStopCapturePreview = { viewModel.stopCapturePreview() },
+                            updateResult = updateState,
+                            onOpenUpdateUrl = { openReleaseUrl(it) }
                         )
 
                         AppScreen.Settings -> SettingsScreen(
                             settings = settings,
                             isOverlayPermissionGranted = viewModel.isOverlayGranted(),
+                            updateResult = updateState,
                             onBack = { viewModel.navigateBack() },
+                            onSelectLanguage = { viewModel.setAppLanguage(it) },
                             onSelectTemplate = { viewModel.setBackgroundTemplate(it) },
                             onPickCustomImage = {
                                 photoPickerLauncher.launch(
@@ -411,6 +453,8 @@ private fun PulseCapRoot(
                             },
                             onRemoveCustomImage = { viewModel.removeCustomBackground() },
                             onBlurChange = { viewModel.setBackgroundBlur(it) },
+                            onSelectBoxColorPreset = { viewModel.setBoxColorPreset(it) },
+                            onBoxBrightnessChange = { viewModel.setBoxBrightness(it) },
                             onSelectAnimation = { viewModel.setAnimationPreset(it) },
                             onToggleLowPerfVisualizer = { viewModel.setLowPerformanceVisualizer(it) },
                             onUpdateVisualization = { viewModel.updateVisualizationSettings(it) },
@@ -442,6 +486,10 @@ private fun PulseCapRoot(
                             onOpenOverlaySettings = {
                                 viewModel.openPermissionSettings(PermissionManager.ID_OVERLAY)
                             },
+                            onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
+                            onSaveUpdateRepo = { viewModel.setUpdateRepo(it) },
+                            onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                            onOpenReleaseUrl = { openReleaseUrl(it) },
                             onOpenPermissions = { viewModel.navigateTo(AppScreen.Permissions) },
                             onOpenLogs = { viewModel.navigateTo(AppScreen.Logs) },
                             onOpenAbout = { viewModel.navigateTo(AppScreen.About) }
@@ -473,12 +521,12 @@ private fun PulseCapRoot(
                                 scope.launch {
                                     val text = viewModel.getLogsPlainText()
                                     val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("PulseCap Logs", text))
+                                    cm.setPrimaryClip(ClipData.newPlainText("Audio Recording Logs", text))
                                     snackbarHostState.showSnackbar("Logs copied to clipboard")
                                 }
                             },
                             onExportCsv = {
-                                exportLogsCsvLauncher.launch("pulsecap_logs_${System.currentTimeMillis()}.csv")
+                                exportLogsCsvLauncher.launch("audio_recording_logs_${System.currentTimeMillis()}.csv")
                             },
                             onSaveToDocuments = { viewModel.saveLogSnapshotToDocuments() },
                             onClearLogs = { viewModel.clearLogs() }
@@ -500,5 +548,6 @@ private fun PulseCapRoot(
                 )
             }
         }
+    }
     }
 }

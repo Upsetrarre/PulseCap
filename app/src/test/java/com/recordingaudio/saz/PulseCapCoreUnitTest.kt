@@ -6,6 +6,7 @@ import com.recordingaudio.saz.audio.FlacStreamEncoder
 import com.recordingaudio.saz.audio.Mp3StreamEncoder
 import com.recordingaudio.saz.audio.PureFlacWriter
 import com.recordingaudio.saz.logging.LogManager
+import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.AudioQualityPreset
 import com.recordingaudio.saz.model.CaptureSignalState
 import com.recordingaudio.saz.model.FrequencyUnit
@@ -17,6 +18,7 @@ import com.recordingaudio.saz.model.WaveformScrollDirection
 import com.recordingaudio.saz.overlay.FloatingControlManager
 import com.recordingaudio.saz.storage.RecordingFileManager
 import com.recordingaudio.saz.ui.components.MainWaveformDefaults
+import com.recordingaudio.saz.update.UpdateChecker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -603,5 +605,83 @@ class PulseCapCoreUnitTest {
         assertEquals("500Hz", VisualizationSettings.formatFrequency(500, FrequencyUnit.KHZ))
         assertEquals("1kHz", VisualizationSettings.formatFrequency(1000, FrequencyUnit.KHZ))
         assertEquals("2.5kHz", VisualizationSettings.formatFrequency(2500, FrequencyUnit.KHZ))
+    }
+
+    @Test
+    fun signalAnalyzer_windowDurationControlsResampledTrail() {
+        val barCount = 28
+        val tone = generateStereoSine(440.0, 48000, 1024, 0.75) // ~21.33 ms/chunk
+        val silence = ShortArray(2048)
+
+        val shortWindow = AudioSignalAnalyzer(
+            sampleRate = 48000,
+            channels = 2,
+            barCount = 32,
+            fftSize = 1024,
+            waveformBarCount = barCount,
+            scrollDirection = WaveformScrollDirection.RIGHT_TO_LEFT,
+            windowDurationMs = 200
+        )
+        val longWindow = AudioSignalAnalyzer(
+            sampleRate = 48000,
+            channels = 2,
+            barCount = 32,
+            fftSize = 1024,
+            waveformBarCount = barCount,
+            scrollDirection = WaveformScrollDirection.RIGHT_TO_LEFT,
+            windowDurationMs = 1000
+        )
+
+        // Push a single loud impulse, then 20 silent chunks (~427 ms elapsed at 21.33 ms/chunk)
+        shortWindow.analyze(tone, tone.size, interpolate = true)
+        longWindow.analyze(tone, tone.size, interpolate = true)
+
+        var shortLast = shortWindow.analyze(silence, silence.size, interpolate = true)
+        var longLast = longWindow.analyze(silence, silence.size, interpolate = true)
+        repeat(19) {
+            shortLast = shortWindow.analyze(silence, silence.size, interpolate = true)
+            longLast = longWindow.analyze(silence, silence.size, interpolate = true)
+        }
+
+        assertEquals(200, shortWindow.windowDurationMs)
+        assertEquals(1000, longWindow.windowDurationMs)
+        val shortEnergy = shortLast.waveformBars.sum()
+        val longEnergy = longLast.waveformBars.sum()
+        assertTrue(
+            "Short 200ms window ($shortEnergy) should retain far less energy than 1000ms window ($longEnergy) after ~427ms",
+            shortEnergy < longEnergy * 0.2f
+        )
+        assertTrue("Long 1000ms window should still retain impulse after ~427ms, got $longEnergy", longEnergy > 0.2f)
+    }
+
+    @Test
+    fun updateChecker_comparesSemverAndValidatesRepoSlug() {
+        assertTrue(UpdateChecker.isNewerVersion("v0.2.2", "0.2.1"))
+        assertTrue(UpdateChecker.isNewerVersion("1.0.0", "0.9.9"))
+        assertFalse(UpdateChecker.isNewerVersion("0.2.1", "0.2.1"))
+        assertFalse(UpdateChecker.isNewerVersion("v0.2.1-beta", "0.2.1"))
+
+        assertTrue(UpdateChecker.isValidRepoSlug("Upsetrarre/Unknown"))
+        assertFalse(UpdateChecker.isValidRepoSlug("https://evil.com/a/b"))
+        assertFalse(UpdateChecker.isValidRepoSlug("invalid-slug"))
+
+        assertEquals(
+            "https://github.com/Upsetrarre/Unknown/releases",
+            UpdateChecker.safeReleaseUrl("https://evil.com/fake.apk", "Upsetrarre/Unknown")
+        )
+    }
+
+    @Test
+    fun floatingControlHelpers_animationTimingScalesWithPreset() {
+        val high = FloatingControlManager.animationTimingForPreset(AnimationPreset.HIGH)
+        val better = FloatingControlManager.animationTimingForPreset(AnimationPreset.BETTER)
+        val save = FloatingControlManager.animationTimingForPreset(AnimationPreset.SAVE_POWER)
+
+        assertTrue(high.openDurationMs > better.openDurationMs)
+        assertTrue(better.openDurationMs > save.openDurationMs)
+        assertTrue(high.closeDurationMs > better.closeDurationMs)
+        assertTrue(better.closeDurationMs > save.closeDurationMs)
+        assertFalse(save.overshoot)
+        assertEquals(0L, save.staggerMs)
     }
 }

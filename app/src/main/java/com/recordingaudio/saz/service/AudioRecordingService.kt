@@ -14,6 +14,7 @@ import com.recordingaudio.saz.PulseCapApplication
 import com.recordingaudio.saz.audio.AudioEncoderManager
 import com.recordingaudio.saz.audio.AudioSignalAnalyzer
 import com.recordingaudio.saz.audio.AudioStreamEncoder
+import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.AudioQualityPreset
 import com.recordingaudio.saz.model.CaptureDiagnostics
 import com.recordingaudio.saz.model.CaptureSignalState
@@ -123,6 +124,7 @@ class AudioRecordingService : Service() {
                 _snapshot.update {
                     it.copy(
                         isFloatingWaveformVisible = saved.floatingWaveformVisible && it.isCaptureActive,
+                        animationPreset = saved.animationPreset,
                         visualization = saved.visualization
                     )
                 }
@@ -202,6 +204,7 @@ class AudioRecordingService : Service() {
                         val updated = _snapshot.updateAndGetCompat {
                             it.copy(
                                 isFloatingWaveformVisible = saved.floatingWaveformVisible && it.isCaptureActive,
+                                animationPreset = saved.animationPreset,
                                 visualization = saved.visualization
                             )
                         }
@@ -228,6 +231,11 @@ class AudioRecordingService : Service() {
             ACTION_UPDATE_PREFERENCES -> {
                 waveformIntervalMs = intent?.getLongExtra(EXTRA_INTERVAL_MS, 33L)?.coerceIn(16L, 120L) ?: 33L
                 lowPerfVisualizer = intent?.getBooleanExtra(EXTRA_LOW_PERF, false) ?: false
+                val presetName = intent?.getStringExtra(EXTRA_ANIMATION_PRESET)
+                val parsedPreset = presetName?.let { runCatching { AnimationPreset.valueOf(it) }.getOrNull() }
+                if (parsedPreset != null) {
+                    _snapshot.update { it.copy(animationPreset = parsedPreset) }
+                }
             }
             ACTION_UPDATE_VISUALIZATION -> {
                 serviceScope.launch {
@@ -240,9 +248,10 @@ class AudioRecordingService : Service() {
                         maxFreqHz = vis.freqMaxHz,
                         barCount = vis.spectrumBarCount,
                         smoothing = vis.spectrumSmoothing,
-                        scrollDirection = vis.scrollDirection
+                        scrollDirection = vis.scrollDirection,
+                        windowDurationMs = vis.waveformWindowMs
                     )
-                    _snapshot.update { it.copy(visualization = vis) }
+                    _snapshot.update { it.copy(visualization = vis, animationPreset = saved.animationPreset) }
                     mainHandler.post {
                         if (isServiceDestroyed) return@post
                         floatingControls?.syncFloatingWaveform(_snapshot.value)
@@ -353,7 +362,8 @@ class AudioRecordingService : Service() {
                         minFreqHz = vis.freqMinHz,
                         maxFreqHz = vis.freqMaxHz,
                         smoothing = vis.spectrumSmoothing,
-                        scrollDirection = vis.scrollDirection
+                        scrollDirection = vis.scrollDirection,
+                        windowDurationMs = vis.waveformWindowMs
                     )
                     analyzer = pcmAnalyzer
 
@@ -365,6 +375,7 @@ class AudioRecordingService : Service() {
                             activeFormatLabel = "${preset.codecLabel} · ${preset.compressionTag}",
                             isCaptureActive = true,
                             isFloatingWaveformVisible = settings.floatingWaveformVisible,
+                            animationPreset = settings.animationPreset,
                             visualization = vis,
                             lastError = null,
                             diagnostics = CaptureDiagnostics(
@@ -1188,6 +1199,7 @@ class AudioRecordingService : Service() {
         const val EXTRA_INTERVAL_MS = "extra_interval_ms"
         const val EXTRA_LOW_PERF = "extra_low_perf"
         const val EXTRA_WAVEFORM_VISIBLE = "extra_waveform_visible"
+        const val EXTRA_ANIMATION_PRESET = "extra_animation_preset"
 
         private const val NO_DATA_TIMEOUT_MS = 1500L
 

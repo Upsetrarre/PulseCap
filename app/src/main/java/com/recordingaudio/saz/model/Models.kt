@@ -152,9 +152,38 @@ enum class VisualizationColorPreset(
     VIOLET("Violet", 0xFFA78BFA, 0xFF818CF8, "#A78BFA", "#818CF8")
 }
 
+enum class AppLanguage(val label: String, val languageTag: String) {
+    SYSTEM("System Default", ""),
+    ENGLISH("English", "en"),
+    INDONESIAN("Bahasa Indonesia", "id")
+}
+
+enum class BoxColorPreset(val label: String, val colorHex: Long, val isLight: Boolean) {
+    DEFAULT("Theme Default", 0xFF2F3544, false),
+    SLATE("Slate", 0xFF253042, false),
+    MIDNIGHT("Midnight Blue", 0xFF132238, false),
+    TEAL_NIGHT("Teal Night", 0xFF12323A, false),
+    CHARCOAL("Charcoal", 0xFF1E2026, false),
+    PLUM("Plum", 0xFF2E1E36, false),
+    FOREST("Forest", 0xFF182E26, false),
+    FROST_LIGHT("Frost Light", 0xFFE8EEF5, true)
+}
+
+data class UpdateCheckResult(
+    val isChecking: Boolean = false,
+    val currentVersion: String = "",
+    val latestVersion: String? = null,
+    val releaseUrl: String? = null,
+    val releaseNotes: String? = null,
+    val isUpdateAvailable: Boolean = false,
+    val checkedAtMs: Long = 0L,
+    val errorMessage: String? = null
+)
+
 data class VisualizationSettings(
     val mode: VisualizationMode = VisualizationMode.TIME_DOMAIN_WAVEFORM,
     val scrollDirection: WaveformScrollDirection = WaveformScrollDirection.RIGHT_TO_LEFT,
+    val waveformWindowMs: Int = DEFAULT_WINDOW_MS,
     val fftSize: Int = 1024,
     val freqMinHz: Int = 30,
     val freqMaxHz: Int = 18000,
@@ -167,6 +196,9 @@ data class VisualizationSettings(
     val backgroundOpacity: Float = 0.60f
 ) {
     companion object {
+        const val MIN_WINDOW_MS = 200
+        const val MAX_WINDOW_MS = 1000
+        const val DEFAULT_WINDOW_MS = 600
         val ALLOWED_FFT_SIZES = listOf(256, 512, 1024, 2048, 4096)
 
         fun formatFrequency(freqHz: Int, unit: FrequencyUnit): String {
@@ -231,6 +263,9 @@ data class UserSettings(
     val backgroundTemplate: BackgroundTemplate = BackgroundTemplate.CLEAN,
     val customBackgroundPath: String? = null,
     val backgroundBlurPercent: Int = 25,
+    val boxColorPreset: BoxColorPreset = BoxColorPreset.DEFAULT,
+    val boxBrightness: Float = 0.85f,
+    val language: AppLanguage = AppLanguage.SYSTEM,
     val animationPreset: AnimationPreset = AnimationPreset.BETTER,
     val audioQualityPreset: AudioQualityPreset = AudioQualityPreset.LOSSLESS,
     val scalePreset: ScalePreset = ScalePreset.NORMAL,
@@ -245,6 +280,11 @@ data class UserSettings(
     val waveformPosX: Int = -1,
     val waveformPosY: Int = -1,
     val lowPerformanceVisualizer: Boolean = false,
+    val autoCheckUpdates: Boolean = true,
+    val updateRepo: String = "Upsetrarre/Unknown",
+    val lastUpdateCheckMs: Long = 0L,
+    val latestKnownVersion: String? = null,
+    val latestReleaseUrl: String? = null,
     val visualization: VisualizationSettings = VisualizationSettings()
 )
 
@@ -291,6 +331,7 @@ data class RecordingSnapshot(
     val isOverlayVisible: Boolean = false,
     val isFloatingWaveformVisible: Boolean = false,
     val isCaptureActive: Boolean = false,
+    val animationPreset: AnimationPreset = AnimationPreset.BETTER,
     val visualization: VisualizationSettings = VisualizationSettings(),
     val diagnostics: CaptureDiagnostics = CaptureDiagnostics()
 ) {

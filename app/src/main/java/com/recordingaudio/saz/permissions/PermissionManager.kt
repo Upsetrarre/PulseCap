@@ -47,7 +47,7 @@ class PermissionManager(private val context: Context) {
             PermissionItemStatus(
                 id = ID_MICROPHONE,
                 title = "Microphone (RECORD_AUDIO)",
-                description = "Android 10+ requires this runtime permission for AudioPlaybackCapture even though PulseCap records internal playback only and never accesses the microphone.",
+                description = "Android 10+ requires this runtime permission for AudioPlaybackCapture even though Audio Recording records internal playback only and never accesses the microphone.",
                 isGranted = isRecordAudioGranted(),
                 isRequiredForInternalCapture = true,
                 note = "Required by Android OS to initialize internal AudioPlaybackCapture."
@@ -55,7 +55,7 @@ class PermissionManager(private val context: Context) {
             PermissionItemStatus(
                 id = ID_NOTIFICATIONS,
                 title = "Notifications",
-                description = "Displays the ongoing foreground recording timer and direct Pause / Resume / Stop controls while PulseCap runs in the background.",
+                description = "Displays the ongoing foreground recording timer and direct Pause / Resume / Stop controls while Audio Recording runs in the background.",
                 isGranted = areNotificationsGranted(),
                 isRequiredForInternalCapture = false,
                 note = "Recommended so Android keeps recording controls accessible."
@@ -66,7 +66,7 @@ class PermissionManager(private val context: Context) {
                 description = "Unrestricted battery access helps prevent Android from suspending long internal recording sessions.",
                 isGranted = isBatteryUnrestricted(),
                 isRequiredForInternalCapture = false,
-                note = "PulseCap never requests unrestricted battery automatically."
+                note = "Audio Recording never requests unrestricted battery automatically."
             ),
             PermissionItemStatus(
                 id = ID_OVERLAY,
