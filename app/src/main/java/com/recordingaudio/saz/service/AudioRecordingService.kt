@@ -17,6 +17,7 @@ import com.recordingaudio.saz.audio.AudioStreamEncoder
 import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.AudioQualityPreset
 import com.recordingaudio.saz.model.CaptureDiagnostics
+import com.recordingaudio.saz.model.CaptureSessionState
 import com.recordingaudio.saz.model.CaptureSignalState
 import com.recordingaudio.saz.model.LogSeverity
 import com.recordingaudio.saz.model.RecordingEntity
@@ -91,6 +92,11 @@ class AudioRecordingService : Service() {
     // Per-recording counters (reset on each Start Recording)
     @Volatile private var recordingPcmSamples: Long = 0L
     @Volatile private var recordingNonSilentBuffers: Long = 0L
+
+    // Idle auto-stop tracking (5-minute timeout when preview is active without audio or app activity)
+    @Volatile private var lastActivityMs: Long = System.currentTimeMillis()
+    @Volatile private var lastAudioSignalMs: Long = 0L
+    private val idleTimeoutTriggered = AtomicBoolean(false)
 
     private var floatingControls: FloatingControlManager? = null
     @Volatile private var isServiceDestroyed: Boolean = false
@@ -190,9 +196,20 @@ class AudioRecordingService : Service() {
                 }
             }
             ACTION_PAUSE -> pauseRecording()
-            ACTION_RESUME -> resumeRecording()
+            ACTION_RESUME -> {
+                lastActivityMs = System.currentTimeMillis()
+                resumeRecording()
+            }
             ACTION_STOP -> stopRecordingOnly(reason = "User stopped")
             ACTION_STOP_CAPTURE -> stopCaptureAndRecording(reason = "User stopped preview")
+            ACTION_USER_ACTIVITY -> {
+                lastActivityMs = System.currentTimeMillis()
+                if (_snapshot.value.isCaptureActive && _snapshot.value.state == RecordingState.IDLE) {
+                    _snapshot.update {
+                        it.copy(idleRemainingSec = (CaptureSessionState.DEFAULT_IDLE_TIMEOUT_MS / 1000L).toInt())
+                    }
+                }
+            }
             ACTION_SHOW_OVERLAY -> {
                 serviceScope.launch {
                     val saved = app.settingsRepository.getCurrent()
@@ -316,6 +333,7 @@ class AudioRecordingService : Service() {
 
                 activePreset = preset
                 captureStopRequested.set(false)
+                idleTimeoutTriggered.set(false)
                 isRecordingPaused.set(false)
                 isRecordingFeedingEncoder.set(false)
                 silentFrameStreak = 0
@@ -323,6 +341,8 @@ class AudioRecordingService : Service() {
                 totalCapturedBytes = 0L
                 zeroFilledBuffers = 0L
                 nonSilentBuffers = 0L
+                lastActivityMs = System.currentTimeMillis()
+                lastAudioSignalMs = 0L
                 lastErrorMessage = null
                 lastErrorTsMs = null
 
@@ -374,6 +394,8 @@ class AudioRecordingService : Service() {
                             activePreset = preset,
                             activeFormatLabel = "${preset.codecLabel} · ${preset.compressionTag}",
                             isCaptureActive = true,
+                            captureSessionState = CaptureSessionState.WAITING_SIGNAL,
+                            idleRemainingSec = (CaptureSessionState.DEFAULT_IDLE_TIMEOUT_MS / 1000L).toInt(),
                             isFloatingWaveformVisible = settings.floatingWaveformVisible,
                             animationPreset = settings.animationPreset,
                             visualization = vis,
@@ -468,6 +490,13 @@ class AudioRecordingService : Service() {
             return
         }
 
+        if (!app.fileManager.hasEnoughStorageForRecording()) {
+            val storageMsg = "Insufficient storage space (need at least 50 MB free)."
+            app.logManager.log(LogSeverity.WARN, "Storage", storageMsg)
+            _snapshot.update { it.copy(lastError = storageMsg) }
+            return
+        }
+
         val settings = app.settingsRepository.getCurrent()
         val chosenPreset = presetOverride ?: settings.audioQualityPreset
         activePreset = chosenPreset
@@ -475,6 +504,7 @@ class AudioRecordingService : Service() {
         recordingPcmSamples = 0L
         recordingNonSilentBuffers = 0L
         silentFrameStreak = 0
+        lastActivityMs = System.currentTimeMillis()
         isRecordingPaused.set(false)
 
         val startingSnap = _snapshot.updateAndGetCompat { prev ->
@@ -605,6 +635,8 @@ class AudioRecordingService : Service() {
                             }
                             if (!analysis.isSilent) {
                                 nonSilentBuffers++
+                                lastAudioSignalMs = now
+                                lastActivityMs = now
                                 if (isRecordingFeedingEncoder.get() && !isRecordingPaused.get()) {
                                     recordingNonSilentBuffers++
                                 }
@@ -656,6 +688,19 @@ class AudioRecordingService : Service() {
                                 } else {
                                     analysis.spectrumBars.toList()
                                 }
+                                val idleElapsedMs = (now - lastActivityMs).coerceAtLeast(0L)
+                                val hasRecentSignal = lastAudioSignalMs > 0L && (now - lastAudioSignalMs) < RECENT_SIGNAL_WINDOW_MS
+                                val sessionState = CaptureSessionState.evaluate(
+                                    isCaptureActive = true,
+                                    recordingState = _snapshot.value.state,
+                                    hasRecentAudioSignal = hasRecentSignal,
+                                    idleElapsedMs = idleElapsedMs
+                                )
+                                val remainingSec = if (_snapshot.value.state == RecordingState.IDLE) {
+                                    CaptureSessionState.remainingIdleSeconds(idleElapsedMs)
+                                } else {
+                                    null
+                                }
                                 val updatedSnap = _snapshot.updateAndGetCompat { prev ->
                                     prev.copy(
                                         amplitude = analysis.rms,
@@ -665,6 +710,8 @@ class AudioRecordingService : Service() {
                                         spectrumBars = bars,
                                         visualization = activeVisualization,
                                         isCaptureActive = true,
+                                        captureSessionState = sessionState,
+                                        idleRemainingSec = remainingSec,
                                         isSilentWarning = silentFrameStreak > 80,
                                         diagnostics = prev.diagnostics.copy(
                                             audioRecordInitState = app.captureManager.initStateLabel(),
@@ -738,6 +785,23 @@ class AudioRecordingService : Service() {
                             val err = "AudioRecord.read() error code=$read"
                             recordCaptureError("Capture", err, null)
                             stopCaptureAndRecording("Capture stream interrupted (code=$read)")
+                            break
+                        }
+                    }
+
+                    // Enforce 5-minute idle auto-stop (stops MediaProjection + AudioRecord + FGS + notification)
+                    if (_snapshot.value.state == RecordingState.IDLE && !idleTimeoutTriggered.get()) {
+                        val idleElapsedMs = (now - lastActivityMs).coerceAtLeast(0L)
+                        val sessionState = CaptureSessionState.evaluate(
+                            isCaptureActive = true,
+                            recordingState = RecordingState.IDLE,
+                            hasRecentAudioSignal = lastAudioSignalMs > 0L && (now - lastAudioSignalMs) < RECENT_SIGNAL_WINDOW_MS,
+                            idleElapsedMs = idleElapsedMs
+                        )
+                        if (sessionState == CaptureSessionState.IDLE_TIMEOUT && idleTimeoutTriggered.compareAndSet(false, true)) {
+                            _snapshot.update { it.copy(captureSessionState = CaptureSessionState.IDLE_TIMEOUT, idleRemainingSec = 0) }
+                            app.logManager.log(LogSeverity.INFO, "Service", "Idle timeout reached (5 min); stopping foreground service & MediaProjection")
+                            stopCaptureAndRecording("Idle timeout (5 min)")
                             break
                         }
                     }
@@ -935,6 +999,7 @@ class AudioRecordingService : Service() {
         }
 
         if (keepCaptureAlive && hasLiveCaptureSession) {
+            lastActivityMs = System.currentTimeMillis()
             val readySnap = _snapshot.updateAndGetCompat { prev ->
                 prev.copy(
                     state = RecordingState.IDLE,
@@ -943,6 +1008,8 @@ class AudioRecordingService : Service() {
                     activeFormatLabel = "${activePreset.codecLabel} · ${activePreset.compressionTag}",
                     currentFileName = null,
                     isCaptureActive = true,
+                    captureSessionState = CaptureSessionState.WAITING_SIGNAL,
+                    idleRemainingSec = (CaptureSessionState.DEFAULT_IDLE_TIMEOUT_MS / 1000L).toInt(),
                     lastError = errorMessage,
                     lastSavedRecordingName = savedName,
                     diagnostics = prev.diagnostics.copy(
@@ -999,12 +1066,18 @@ class AudioRecordingService : Service() {
             waveformLeftBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
             waveformRightBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
             spectrumBars = List(activeVisualization.spectrumBarCount) { 0f },
-            lastError = overrideError ?: if (reason == "MediaProjection revoked") "Capture session ended by system." else null,
+            lastError = overrideError ?: when (reason) {
+                "MediaProjection revoked" -> "Capture session ended by system."
+                "Idle timeout (5 min)" -> "Session stopped automatically after 5 minutes idle."
+                else -> null
+            },
             lastSavedRecordingName = lastSavedName,
             isOverlayVisible = floatingControls?.isShowing == true,
             // Hide live waveform pill while session is stopped; persisted DataStore flag restores it on next capture
             isFloatingWaveformVisible = false,
             isCaptureActive = false,
+            captureSessionState = if (reason == "Idle timeout (5 min)") CaptureSessionState.IDLE_TIMEOUT else CaptureSessionState.IDLE,
+            idleRemainingSec = null,
             visualization = activeVisualization,
             diagnostics = CaptureDiagnostics(
                 audioRecordInitState = "RELEASED",
@@ -1191,6 +1264,7 @@ class AudioRecordingService : Service() {
         const val ACTION_SET_FLOATING_WAVEFORM = "com.recordingaudio.saz.action.SET_FLOATING_WAVEFORM"
         const val ACTION_UPDATE_PREFERENCES = "com.recordingaudio.saz.action.UPDATE_PREFERENCES"
         const val ACTION_UPDATE_VISUALIZATION = "com.recordingaudio.saz.action.UPDATE_VISUALIZATION"
+        const val ACTION_USER_ACTIVITY = "com.recordingaudio.saz.action.USER_ACTIVITY"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_DATA_INTENT = "extra_data_intent"
@@ -1202,6 +1276,7 @@ class AudioRecordingService : Service() {
         const val EXTRA_ANIMATION_PRESET = "extra_animation_preset"
 
         private const val NO_DATA_TIMEOUT_MS = 1500L
+        private const val RECENT_SIGNAL_WINDOW_MS = 5000L
 
         @Volatile
         private var activeVisualization: VisualizationSettings = VisualizationSettings()

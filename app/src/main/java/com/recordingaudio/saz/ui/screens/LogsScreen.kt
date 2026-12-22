@@ -21,10 +21,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,10 +66,16 @@ import java.util.Locale
 fun LogsScreen(
     logs: List<LogEntity>,
     logLocation: String,
+    developerLoggingEnabled: Boolean = false,
+    hasPendingCrash: Boolean = false,
     onBack: () -> Unit,
     onCopyLogs: () -> Unit,
     onExportCsv: () -> Unit,
     onSaveToDocuments: () -> Unit,
+    onShareBugReportZip: () -> Unit = {},
+    onShareBugReportTxt: () -> Unit = {},
+    onCopyBugReport: () -> Unit = {},
+    onDismissCrash: () -> Unit = {},
     onClearLogs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -114,12 +123,12 @@ fun LogsScreen(
                     Spacer(Modifier.width(4.dp))
                     Column {
                         Text(
-                            text = "Logs",
+                            text = stringResource(R.string.bug_report_title),
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "$logLocation · Local only — zero remote telemetry",
+                            text = "$logLocation · max 5 files / 2 MB · zero telemetry",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -139,11 +148,131 @@ fun LogsScreen(
                 }
             }
 
-            // Export Actions
+            // Bug Report Card (technical logs + device info + diagnostics + crash log)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 4.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BugReport,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.bug_report_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.bug_report_privacy),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (hasPendingCrash) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SignalCoral.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, SignalCoral.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = SignalCoral, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = stringResource(R.string.crash_banner_title),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = onDismissCrash) {
+                                    Text(stringResource(R.string.crash_banner_dismiss), color = SignalCoral)
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onShareBugReportZip,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("share_bug_report_zip_button")
+                        ) {
+                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.bug_report_share_zip))
+                        }
+                        OutlinedButton(
+                            onClick = onShareBugReportTxt,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("share_bug_report_txt_button")
+                        ) {
+                            Icon(Icons.Outlined.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.bug_report_share_txt))
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = onCopyBugReport,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("copy_bug_report_button")
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.bug_report_copy))
+                    }
+                }
+            }
+
+            if (!developerLoggingEnabled) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SignalAmber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, SignalAmber.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.bug_report_logging_off_note),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            // Raw log export actions
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp),
+                    .padding(horizontal = 18.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilledTonalButton(
@@ -155,7 +284,7 @@ fun LogsScreen(
                 ) {
                     Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Copy")
+                    Text("Copy Logs")
                 }
                 OutlinedButton(
                     onClick = onExportCsv,
@@ -175,7 +304,7 @@ fun LogsScreen(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .padding(horizontal = 18.dp, vertical = 2.dp)
                     .testTag("save_logs_documents_button")
             ) {
                 Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))

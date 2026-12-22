@@ -8,6 +8,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.recordingaudio.saz.BuildConfig
 import com.recordingaudio.saz.PulseCapApplication
+import com.recordingaudio.saz.logging.BugReportGenerator
+import com.recordingaudio.saz.logging.CrashHandler
 import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.AudioQualityPreset
@@ -22,11 +24,13 @@ import com.recordingaudio.saz.model.RecordingEntity
 import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
 import com.recordingaudio.saz.model.ScalePreset
+import com.recordingaudio.saz.model.StorageInfo
 import com.recordingaudio.saz.model.UpdateCheckResult
 import com.recordingaudio.saz.model.UserSettings
 import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.service.AudioRecordingService
 import com.recordingaudio.saz.update.UpdateChecker
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -84,13 +88,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateState = MutableStateFlow(UpdateCheckResult(currentVersion = BuildConfig.VERSION_NAME))
     val updateState: StateFlow<UpdateCheckResult> = _updateState.asStateFlow()
 
+    private val _storageInfo = MutableStateFlow(StorageInfo())
+    val storageInfo: StateFlow<StorageInfo> = _storageInfo.asStateFlow()
+
+    private val _pendingCrashReport = MutableStateFlow<String?>(null)
+    val pendingCrashReport: StateFlow<String?> = _pendingCrashReport.asStateFlow()
+
     var hasAttemptedAutoPreview: Boolean = false
     var userDeclinedProjection: Boolean = false
 
     init {
         refreshCodecCapabilities()
         refreshPermissions()
+        refreshStorageInfo()
+        checkPendingCrash()
         maybeAutoCheckUpdates()
+    }
+
+    fun checkPendingCrash() {
+        _pendingCrashReport.value = CrashHandler.readLastCrash(app)
+    }
+
+    fun dismissPendingCrash() {
+        CrashHandler.clearPendingCrash(app)
+        _pendingCrashReport.value = null
+    }
+
+    fun refreshStorageInfo() {
+        _storageInfo.value = app.fileManager.getStorageInfo()
+    }
+
+    fun hasEnoughStorageForRecording(): Boolean {
+        refreshStorageInfo()
+        return app.fileManager.hasEnoughStorageForRecording()
+    }
+
+    fun notifyUserActivity() {
+        if (recordingSnapshot.value.isCaptureActive && recordingSnapshot.value.state == RecordingState.IDLE) {
+            sendServiceAction(AudioRecordingService.ACTION_USER_ACTIVITY)
+        }
     }
 
     fun navigateTo(screen: AppScreen) {
@@ -318,6 +354,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setDeveloperLoggingEnabled(enabled: Boolean) {
+        app.logManager.setLoggingEnabled(enabled)
+        viewModelScope.launch {
+            app.settingsRepository.setDeveloperLoggingEnabled(enabled)
+        }
+        if (enabled) {
+            app.logManager.log(LogSeverity.INFO, "Settings", "Developer logging enabled by user")
+            _toastMessage.value = "Developer logging ON"
+        } else {
+            _toastMessage.value = "Developer logging OFF"
+        }
+    }
+
     fun maybeAutoCheckUpdates() {
         viewModelScope.launch {
             val saved = app.settingsRepository.getCurrent()
@@ -483,9 +532,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Logging actions ---
+    // --- Logging & Bug Report actions ---
     suspend fun getLogsPlainText(): String = app.logManager.buildPlainText()
     suspend fun getLogsCsv(): String = app.logManager.buildCsv()
+
+    suspend fun buildBugReportText(): String {
+        refreshPermissions()
+        refreshStorageInfo()
+        val snap = recordingSnapshot.value
+        val crash = CrashHandler.readLastCrash(app)
+        val rotating = app.logManager.snapshotRotatingLogFiles()
+        val dbText = app.logManager.buildPlainText()
+        return BugReportGenerator.buildReportText(
+            developerLoggingEnabled = app.logManager.isLoggingEnabled,
+            sessionState = snap.captureSessionState,
+            diagnostics = snap.diagnostics,
+            storageInfo = _storageInfo.value,
+            permissions = _permissions.value,
+            crashLog = crash,
+            rotatingLogs = rotating,
+            dbLogsPlainText = dbText
+        )
+    }
+
+    suspend fun exportBugReportTxt(): File {
+        val report = buildBugReportText()
+        return BugReportGenerator.exportTxtToCache(app, report)
+    }
+
+    suspend fun exportBugReportZip(): File {
+        refreshPermissions()
+        refreshStorageInfo()
+        val snap = recordingSnapshot.value
+        val crash = CrashHandler.readLastCrash(app)
+        val rotating = app.logManager.snapshotRotatingLogFiles()
+        val dbText = app.logManager.buildPlainText()
+        val report = BugReportGenerator.buildReportText(
+            developerLoggingEnabled = app.logManager.isLoggingEnabled,
+            sessionState = snap.captureSessionState,
+            diagnostics = snap.diagnostics,
+            storageInfo = _storageInfo.value,
+            permissions = _permissions.value,
+            crashLog = crash,
+            rotatingLogs = rotating,
+            dbLogsPlainText = dbText
+        )
+        return BugReportGenerator.exportZipToCache(app, report, crash, rotating)
+    }
+
+    fun createBugReportShareIntent(file: File, mimeType: String): Intent =
+        BugReportGenerator.createShareIntent(app, file, mimeType)
 
     fun saveLogSnapshotToDocuments() {
         viewModelScope.launch {

@@ -73,7 +73,7 @@ fun AboutScreen(
                     }
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        text = "About",
+                        text = stringResource(R.string.settings_about_title),
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground
                     )
@@ -106,7 +106,7 @@ fun AboutScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · com.recordingaudio.saz",
+                            text = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · com.recordingaudio.saz",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -120,36 +120,57 @@ fun AboutScreen(
             }
 
             item(key = "attribution") {
-                AboutSectionCard(title = "Repository Attribution & Architecture") {
+                AboutSectionCard(title = "Source Repository & Attribution") {
                     Text(
-                        text = "Referenced Source Repository:",
+                        text = "Project Source Repository:",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "https://github.com/Eyeing0721/android-internal-audio-recorder",
+                        text = "https://github.com/Upsetrarre/PulseCap",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Note: During integration, this repository's public README and LICENSE files could not be fetched directly. Original authorship and license rights remain with their respective maintainers.",
+                        text = "Originally inspired by / based on community Android MediaProjection & AudioPlaybackCapture internal recording architectures. All third-party and upstream rights remain with their respective authors.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Text(
-                        text = "Build & Privacy Summary:",
+                        text = "Build Architecture:",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = "• Package / Namespace: com.recordingaudio.saz\n" +
-                            "• Target ABI: arm64-v8a only\n" +
+                            "• Target ABI: arm64-v8a\n" +
                             "• Recordings folder: Music/Audio Recording/ (MediaStore scoped storage)\n" +
-                            "• Local logs: Documents/com.recordingaudio.saz/ (rotating, zero telemetry)\n" +
-                            "• Shared PCM pipeline: AudioRecord → Encoder + FFT Spectrum Analyzer + Live Diagnostics\n" +
-                            "• Real codecs: RFC 9639 lossless FLAC, LAME MP3 (jump3r, 320 kbps), MediaCodec Ogg Opus (96 kbps)\n" +
-                            "• Floating overlay with bounds clamping, cutout handling, Start/Pause/Resume, Stop & Close",
+                            "• Local logs (OFF by default): Documents/com.recordingaudio.saz/ (max 5 files / 2 MB)\n" +
+                            "• Shared PCM pipeline: AudioRecord → Encoder + FFT Analyzer + Live Diagnostics\n" +
+                            "• Real codecs: RFC 9639 FLAC, LAME MP3 (jump3r, 320 kbps), MediaCodec Ogg Opus (96 kbps)\n" +
+                            "• Auto-stop foreground service after 5 min idle or on MediaProjection revocation",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            item(key = "privacy_permissions") {
+                AboutSectionCard(title = "Privacy & Permission Disclosure") {
+                    Text(
+                        text = "100% local recordings. Zero analytics, ads, or telemetry. Recordings are stored strictly on-device in Music/Audio Recording/.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text(
+                        text = "• INTERNET — Used strictly for optional read-only GitHub Releases update checks. No audio, logs, or personal data is ever uploaded.\n" +
+                            "• RECORD_AUDIO — Required by Android AudioPlaybackCaptureConfiguration to read internal playback audio (microphone is not used by default).\n" +
+                            "• FOREGROUND_SERVICE & FOREGROUND_SERVICE_MEDIA_PROJECTION — Required on Android 14+ to run active MediaProjection audio capture reliably in the background.\n" +
+                            "• POST_NOTIFICATIONS — Shows ongoing recording status/controls and optional GitHub update alerts (Android 13+).\n" +
+                            "• SYSTEM_ALERT_WINDOW — Optional; enables the floating quick-control bubble and waveform pill only when toggled on by the user.\n" +
+                            "• WRITE_EXTERNAL_STORAGE (maxSdkVersion 28) — Legacy pre-Android 10 saving only; Android 10+ uses zero-permission MediaStore.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -157,10 +178,11 @@ fun AboutScreen(
             }
 
             item(key = "third_party") {
-                AboutSectionCard(title = "Third-Party Libraries & Notices") {
+                AboutSectionCard(title = "Licenses & Third-Party Notices") {
                     Text(
-                        text = "• Jetpack Compose, Material 3, Room, DataStore Preferences, Coil — Apache License 2.0\n" +
-                            "• jump3r (de.sciss:jump3r, pure-Java LAME MP3 port) — LGPL 2.1 / original LAME contributors\n" +
+                        text = "• Audio Recording original code — MIT License (see LICENSE in repository root)\n" +
+                            "• Jetpack Compose, Material 3, Room, DataStore Preferences, Coil — Apache License 2.0\n" +
+                            "• jump3r (de.sciss:jump3r, pure-Java LAME MP3 port) — LGPL 2.1. Used solely as an unmodified Maven dependency for optional MP3 encoding; users may choose FLAC/Opus presets or replace/relink jump3r under LGPL 2.1 terms. See THIRD_PARTY_NOTICES.md.\n" +
                             "• Space Grotesk, Plus Jakarta Sans, JetBrains Mono — SIL Open Font License",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

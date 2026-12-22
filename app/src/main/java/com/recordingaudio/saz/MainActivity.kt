@@ -119,6 +119,8 @@ private fun PulseCapRoot(
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val toastMsg by viewModel.toastMessage.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val storageInfo by viewModel.storageInfo.collectAsStateWithLifecycle()
+    val pendingCrash by viewModel.pendingCrashReport.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -172,6 +174,9 @@ private fun PulseCapRoot(
             if (event == Lifecycle.Event.ON_RESUME) {
                 viewModel.refreshPermissions()
                 viewModel.refreshCodecCapabilities()
+                viewModel.refreshStorageInfo()
+                viewModel.checkPendingCrash()
+                viewModel.notifyUserActivity()
                 viewModel.syncOverlayIfEnabled()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                     !viewModel.recordingSnapshot.value.isCaptureActive &&
@@ -265,6 +270,11 @@ private fun PulseCapRoot(
     fun requestStartCapture() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             Toast.makeText(activity, "Internal AudioPlaybackCapture requires Android 10+.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!viewModel.hasEnoughStorageForRecording()) {
+            val free = com.recordingaudio.saz.storage.RecordingFileManager.formatFileSize(storageInfo.availableBytes)
+            Toast.makeText(activity, "Insufficient storage space ($free free, need at least 50 MB).", Toast.LENGTH_LONG).show()
             return
         }
         val presetCap = capabilities.firstOrNull { it.preset == settings.audioQualityPreset }
@@ -436,7 +446,11 @@ private fun PulseCapRoot(
                             onEnableCapturePreview = { requestEnablePreview() },
                             onStopCapturePreview = { viewModel.stopCapturePreview() },
                             updateResult = updateState,
-                            onOpenUpdateUrl = { openReleaseUrl(it) }
+                            onOpenUpdateUrl = { openReleaseUrl(it) },
+                            storageInfo = storageInfo,
+                            hasPendingCrash = !pendingCrash.isNullOrBlank(),
+                            onOpenBugReport = { viewModel.navigateTo(AppScreen.Logs) },
+                            onDismissCrash = { viewModel.dismissPendingCrash() }
                         )
 
                         AppScreen.Settings -> SettingsScreen(
@@ -490,6 +504,7 @@ private fun PulseCapRoot(
                             onSaveUpdateRepo = { viewModel.setUpdateRepo(it) },
                             onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                             onOpenReleaseUrl = { openReleaseUrl(it) },
+                            onToggleDeveloperLogging = { viewModel.setDeveloperLoggingEnabled(it) },
                             onOpenPermissions = { viewModel.navigateTo(AppScreen.Permissions) },
                             onOpenLogs = { viewModel.navigateTo(AppScreen.Logs) },
                             onOpenAbout = { viewModel.navigateTo(AppScreen.About) }
@@ -516,6 +531,8 @@ private fun PulseCapRoot(
                         AppScreen.Logs -> LogsScreen(
                             logs = logs,
                             logLocation = viewModel.logLocationDisplay,
+                            developerLoggingEnabled = settings.developerLoggingEnabled,
+                            hasPendingCrash = !pendingCrash.isNullOrBlank(),
                             onBack = { viewModel.navigateBack() },
                             onCopyLogs = {
                                 scope.launch {
@@ -529,6 +546,45 @@ private fun PulseCapRoot(
                                 exportLogsCsvLauncher.launch("audio_recording_logs_${System.currentTimeMillis()}.csv")
                             },
                             onSaveToDocuments = { viewModel.saveLogSnapshotToDocuments() },
+                            onShareBugReportZip = {
+                                scope.launch {
+                                    runCatching {
+                                        val zip = viewModel.exportBugReportZip()
+                                        activity.startActivity(
+                                            Intent.createChooser(
+                                                viewModel.createBugReportShareIntent(zip, "application/zip"),
+                                                "Share Bug Report (.zip)"
+                                            )
+                                        )
+                                    }.onFailure { err ->
+                                        snackbarHostState.showSnackbar("Bug report export failed: ${err.message}")
+                                    }
+                                }
+                            },
+                            onShareBugReportTxt = {
+                                scope.launch {
+                                    runCatching {
+                                        val txt = viewModel.exportBugReportTxt()
+                                        activity.startActivity(
+                                            Intent.createChooser(
+                                                viewModel.createBugReportShareIntent(txt, "text/plain"),
+                                                "Share Bug Report (.txt)"
+                                            )
+                                        )
+                                    }.onFailure { err ->
+                                        snackbarHostState.showSnackbar("Bug report export failed: ${err.message}")
+                                    }
+                                }
+                            },
+                            onCopyBugReport = {
+                                scope.launch {
+                                    val report = viewModel.buildBugReportText()
+                                    val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Audio Recording Bug Report", report))
+                                    snackbarHostState.showSnackbar("Bug report copied to clipboard")
+                                }
+                            },
+                            onDismissCrash = { viewModel.dismissPendingCrash() },
                             onClearLogs = { viewModel.clearLogs() }
                         )
 

@@ -77,6 +77,7 @@ class SettingsRepository(private val context: Context) {
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
         val LATEST_KNOWN_VERSION = stringPreferencesKey("latest_known_version")
         val LATEST_RELEASE_URL = stringPreferencesKey("latest_release_url")
+        val DEVELOPER_LOGGING_ENABLED = booleanPreferencesKey("developer_logging_enabled")
     }
 
     val settings: Flow<UserSettings> = context.pulseCapDataStore.data
@@ -118,6 +119,7 @@ class SettingsRepository(private val context: Context) {
                 lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
                 latestKnownVersion = prefs[Keys.LATEST_KNOWN_VERSION],
                 latestReleaseUrl = prefs[Keys.LATEST_RELEASE_URL],
+                developerLoggingEnabled = prefs[Keys.DEVELOPER_LOGGING_ENABLED] ?: false,
                 visualization = VisualizationSettings(
                     mode = enumOrDefault(prefs[Keys.VIS_MODE], VisualizationMode.TIME_DOMAIN_WAVEFORM),
                     scrollDirection = enumOrDefault(prefs[Keys.VIS_SCROLL_DIR], WaveformScrollDirection.RIGHT_TO_LEFT),
@@ -299,6 +301,10 @@ class SettingsRepository(private val context: Context) {
             if (latestVersion != null) prefs[Keys.LATEST_KNOWN_VERSION] = latestVersion
             if (releaseUrl != null) prefs[Keys.LATEST_RELEASE_URL] = releaseUrl
         }
+    }
+
+    suspend fun setDeveloperLoggingEnabled(enabled: Boolean) {
+        context.pulseCapDataStore.edit { it[Keys.DEVELOPER_LOGGING_ENABLED] = enabled }
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T {

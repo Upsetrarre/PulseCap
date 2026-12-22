@@ -74,4 +74,27 @@
     <string name="vis_color">Warna Visualisasi</string>
     <string name="update_banner_title">Pembaruan tersedia: %1$s</string>
     <string name="update_banner_action">Lihat</string>
+
+    <string name="settings_dev_logging_title">Menu Developer: Log</string>
+    <string name="settings_dev_logging_subtitle">Default NONAKTIF. Saat mati, logger benar-benar berhenti (no-op).</string>
+    <string name="settings_dev_logging_warning">Aktifkan hanya untuk debugging — dapat menambah pemakaian penyimpanan &amp; baterai.</string>
+    <string name="settings_bug_report_title">Laporan Bug &amp; Log</string>
+    <string name="settings_bug_report_subtitle">Ekspor log teknis, info perangkat, &amp; diagnostik (.txt / .zip)</string>
+
+    <string name="bug_report_title">Laporan Bug</string>
+    <string name="bug_report_privacy">Hanya log teknis — tidak menyertakan rekaman audio atau transkrip.</string>
+    <string name="bug_report_share_zip">Bagikan .zip</string>
+    <string name="bug_report_share_txt">Bagikan .txt</string>
+    <string name="bug_report_copy">Salin Laporan</string>
+    <string name="bug_report_logging_off_note">Log developer NONAKTIF. Aktifkan di Pengaturan untuk merekam log baru.</string>
+
+    <string name="crash_banner_title">Laporan crash sebelumnya tersimpan di perangkat</string>
+    <string name="crash_banner_action">Laporan Bug</string>
+    <string name="crash_banner_dismiss">Tutup</string>
+
+    <string name="storage_free_label">Sisa: %1$s</string>
+    <string name="storage_low_warning">Penyimpanan hampir penuh (sisa %1$s).</string>
+    <string name="storage_full_error">Penyimpanan tidak cukup (sisa %1$s, butuh minimal 50 MB).</string>
+    <string name="no_capturable_audio_detected">No capturable audio detected. Aplikasi sumber mungkin melarang AudioPlaybackCapture atau audio sedang dijeda.</string>
+    <string name="idle_auto_stop_hint">Mati otomatis dalam %1$s</string>
 </resources>

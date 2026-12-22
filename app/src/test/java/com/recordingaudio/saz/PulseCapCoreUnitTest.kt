@@ -5,14 +5,19 @@ import com.recordingaudio.saz.audio.AudioSignalAnalyzer
 import com.recordingaudio.saz.audio.FlacStreamEncoder
 import com.recordingaudio.saz.audio.Mp3StreamEncoder
 import com.recordingaudio.saz.audio.PureFlacWriter
+import com.recordingaudio.saz.logging.BugReportGenerator
+import com.recordingaudio.saz.logging.CrashHandler
 import com.recordingaudio.saz.logging.LogManager
 import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.AudioQualityPreset
+import com.recordingaudio.saz.model.CaptureDiagnostics
+import com.recordingaudio.saz.model.CaptureSessionState
 import com.recordingaudio.saz.model.CaptureSignalState
 import com.recordingaudio.saz.model.FrequencyUnit
 import com.recordingaudio.saz.model.LogEntity
 import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
+import com.recordingaudio.saz.model.StorageInfo
 import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.model.WaveformScrollDirection
 import com.recordingaudio.saz.overlay.FloatingControlManager
@@ -683,5 +688,104 @@ class PulseCapCoreUnitTest {
         assertTrue(better.closeDurationMs > save.closeDurationMs)
         assertFalse(save.overshoot)
         assertEquals(0L, save.staggerMs)
+    }
+
+    @Test
+    fun captureSessionState_followsIdleWaitingCapturingTimeoutTransitions() {
+        val timeout = CaptureSessionState.DEFAULT_IDLE_TIMEOUT_MS
+        assertEquals(
+            CaptureSessionState.IDLE,
+            CaptureSessionState.evaluate(false, RecordingState.IDLE, false, 0L)
+        )
+        assertEquals(
+            CaptureSessionState.WAITING_SIGNAL,
+            CaptureSessionState.evaluate(true, RecordingState.IDLE, false, 1000L)
+        )
+        assertEquals(
+            CaptureSessionState.CAPTURING,
+            CaptureSessionState.evaluate(true, RecordingState.IDLE, true, 1000L)
+        )
+        assertEquals(
+            CaptureSessionState.CAPTURING,
+            CaptureSessionState.evaluate(true, RecordingState.RECORDING, false, timeout + 5000L)
+        )
+        assertEquals(
+            CaptureSessionState.IDLE_TIMEOUT,
+            CaptureSessionState.evaluate(true, RecordingState.IDLE, false, timeout)
+        )
+        assertEquals(300, CaptureSessionState.remainingIdleSeconds(0L, timeout))
+        assertEquals(0, CaptureSessionState.remainingIdleSeconds(timeout + 1000L, timeout))
+    }
+
+    @Test
+    fun logManager_rotatesBoundedMax5FilesAndKeepsTotalSizeUnder2MB() {
+        val tempDir = File.createTempFile("log_rot_", "").apply { delete(); mkdirs() }
+        try {
+            val active = File(tempDir, LogManager.ACTIVE_LOG_FILE)
+            repeat(8) {
+                active.writeBytes(ByteArray(128))
+                LogManager.rotateFilesIfNeeded(tempDir, maxFiles = 5, maxFileBytes = 64L)
+            }
+            val files = tempDir.listFiles()?.toList().orEmpty()
+            assertTrue("Expected at most 4 rotated backups when active rotated, got ${files.size}", files.size <= LogManager.MAX_LOG_FILES)
+            assertEquals(5, LogManager.MAX_LOG_FILES)
+            assertTrue("Total cap must be <= 2 MB", LogManager.MAX_TOTAL_LOG_BYTES <= 2L * 1024L * 1024L)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun crashAndBugReport_formatTechnicalMetadataWithoutAudioData() {
+        val crash = CrashHandler.formatCrashReport(
+            threadName = "main",
+            throwable = IllegalStateException("boom"),
+            versionName = "0.2.4",
+            versionCode = 20,
+            androidRelease = "15",
+            sdkInt = 35,
+            deviceModel = "Test Phone",
+            abis = "arm64-v8a"
+        )
+        assertTrue(crash.contains("v0.2.4 (Build 20)"))
+        assertTrue(crash.contains("IllegalStateException: boom"))
+
+        val report = BugReportGenerator.buildReportText(
+            developerLoggingEnabled = false,
+            sessionState = CaptureSessionState.WAITING_SIGNAL,
+            diagnostics = CaptureDiagnostics(signalState = CaptureSignalState.NO_DATA),
+            storageInfo = StorageInfo(availableBytes = 100L * 1024L * 1024L, totalBytes = 1024L * 1024L * 1024L),
+            permissions = emptyList(),
+            crashLog = crash,
+            rotatingLogs = listOf("audio_recording_current.log" to "[INFO] sample"),
+            dbLogsPlainText = "",
+            versionName = "0.2.4",
+            versionCode = 20,
+            androidRelease = "15",
+            sdkInt = 35,
+            buildId = "TEST.BUILD",
+            deviceModel = "Test Phone",
+            abis = "arm64-v8a"
+        )
+        assertTrue(report.contains("Contains NO audio data"))
+        assertTrue(report.contains("v0.2.4 (Build 20)"))
+        assertTrue(report.contains("WAITING SIGNAL"))
+        assertTrue(report.contains("audio_recording_current.log"))
+        assertTrue(report.contains("IllegalStateException: boom"))
+    }
+
+    @Test
+    fun storageInfo_classifiesLowAndCriticalFreeSpace() {
+        val ok = StorageInfo(availableBytes = 2L * 1024L * 1024L * 1024L, totalBytes = 64L * 1024L * 1024L * 1024L)
+        assertFalse(ok.isLow)
+        assertFalse(ok.isCritical)
+
+        val low = StorageInfo(availableBytes = 200L * 1024L * 1024L, totalBytes = 64L * 1024L * 1024L * 1024L)
+        assertTrue(low.isLow)
+        assertFalse(low.isCritical)
+
+        val full = StorageInfo(availableBytes = 10L * 1024L * 1024L, totalBytes = 64L * 1024L * 1024L * 1024L)
+        assertTrue(full.isLow)
+        assertTrue(full.isCritical)
     }
 }

@@ -6,12 +6,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.recordingaudio.saz.logging.LogManager
 import com.recordingaudio.saz.model.AudioQualityPreset
 import com.recordingaudio.saz.model.LogSeverity
 import com.recordingaudio.saz.model.RecordingEntity
+import com.recordingaudio.saz.model.StorageInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -61,6 +63,22 @@ class RecordingFileManager(
                 }
             }
         }
+    }
+
+    fun getStorageInfo(): StorageInfo {
+        return runCatching {
+            val target = Environment.getExternalStorageDirectory() ?: context.filesDir
+            val stat = StatFs(target.absolutePath)
+            StorageInfo(
+                availableBytes = stat.availableBytes.coerceAtLeast(0L),
+                totalBytes = stat.totalBytes.coerceAtLeast(0L)
+            )
+        }.getOrDefault(StorageInfo())
+    }
+
+    fun hasEnoughStorageForRecording(minBytes: Long = StorageInfo.MIN_RECORDING_FREE_BYTES): Boolean {
+        val info = getStorageInfo()
+        return info.totalBytes == 0L || info.availableBytes >= minBytes
     }
 
     fun existsAndAccessible(uriString: String): Boolean {

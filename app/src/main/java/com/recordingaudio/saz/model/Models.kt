@@ -34,6 +34,64 @@ enum class CaptureSignalState(val label: String) {
     CAPTURE_ERROR("CAPTURE ERROR")
 }
 
+/**
+ * Lifecycle state machine for the foreground capture session & 5-minute idle auto-stop.
+ * Transitions: IDLE -> WAITING_SIGNAL -> CAPTURING -> IDLE_TIMEOUT (-> IDLE after teardown).
+ */
+enum class CaptureSessionState(val label: String) {
+    IDLE("IDLE"),
+    WAITING_SIGNAL("WAITING SIGNAL"),
+    CAPTURING("CAPTURING"),
+    IDLE_TIMEOUT("IDLE TIMEOUT");
+
+    companion object {
+        const val DEFAULT_IDLE_TIMEOUT_MS = 5L * 60L * 1000L // 5 minutes
+
+        fun evaluate(
+            isCaptureActive: Boolean,
+            recordingState: RecordingState,
+            hasRecentAudioSignal: Boolean,
+            idleElapsedMs: Long,
+            timeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS
+        ): CaptureSessionState {
+            if (!isCaptureActive && recordingState == RecordingState.IDLE) {
+                return IDLE
+            }
+            if (recordingState == RecordingState.STARTING ||
+                recordingState == RecordingState.RECORDING ||
+                recordingState == RecordingState.PAUSED
+            ) {
+                return CAPTURING
+            }
+            if (idleElapsedMs >= timeoutMs) {
+                return IDLE_TIMEOUT
+            }
+            return if (hasRecentAudioSignal) CAPTURING else WAITING_SIGNAL
+        }
+
+        fun remainingIdleSeconds(
+            idleElapsedMs: Long,
+            timeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS
+        ): Int {
+            val remainingMs = (timeoutMs - idleElapsedMs).coerceAtLeast(0L)
+            return ((remainingMs + 999L) / 1000L).toInt()
+        }
+    }
+}
+
+data class StorageInfo(
+    val availableBytes: Long = 0L,
+    val totalBytes: Long = 0L
+) {
+    val isLow: Boolean get() = availableBytes in 1L until LOW_STORAGE_THRESHOLD_BYTES
+    val isCritical: Boolean get() = totalBytes > 0L && availableBytes < MIN_RECORDING_FREE_BYTES
+
+    companion object {
+        const val MIN_RECORDING_FREE_BYTES = 50L * 1024L * 1024L // 50 MB minimum reserve
+        const val LOW_STORAGE_THRESHOLD_BYTES = 500L * 1024L * 1024L // 500 MB warning
+    }
+}
+
 enum class AudioQualityPreset(
     val label: String,
     val codecLabel: String,
@@ -285,6 +343,7 @@ data class UserSettings(
     val lastUpdateCheckMs: Long = 0L,
     val latestKnownVersion: String? = null,
     val latestReleaseUrl: String? = null,
+    val developerLoggingEnabled: Boolean = false,
     val visualization: VisualizationSettings = VisualizationSettings()
 )
 
@@ -331,6 +390,8 @@ data class RecordingSnapshot(
     val isOverlayVisible: Boolean = false,
     val isFloatingWaveformVisible: Boolean = false,
     val isCaptureActive: Boolean = false,
+    val captureSessionState: CaptureSessionState = CaptureSessionState.IDLE,
+    val idleRemainingSec: Int? = null,
     val animationPreset: AnimationPreset = AnimationPreset.BETTER,
     val visualization: VisualizationSettings = VisualizationSettings(),
     val diagnostics: CaptureDiagnostics = CaptureDiagnostics()

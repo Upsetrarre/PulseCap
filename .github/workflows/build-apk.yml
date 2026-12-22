@@ -57,20 +57,23 @@ jobs:
         shell: bash
         run: |
           VERSION="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          BUILD_CODE="$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)"
           test -n "$VERSION"
-          APK_NAME="PulseCap-${VERSION}-build-${GITHUB_RUN_NUMBER}.apk"
+          test -n "$BUILD_CODE"
+          APK_NAME="AudioRecording-v${VERSION}-build-${BUILD_CODE}.apk"
           cp app/build/outputs/apk/debug/*.apk "$APK_NAME"
           git archive --format=zip --output=source-code.zip HEAD
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_code=$BUILD_CODE" >> "$GITHUB_OUTPUT"
           echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}-build-{1}', steps.release_files.outputs.version, github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}-build-{1}', steps.release_files.outputs.version, steps.release_files.outputs.build_code) }}
           target_commitish: ${{ github.sha }}
-          name: PulseCap v${{ steps.release_files.outputs.version }} (Build ${{ github.run_number }})
+          name: Audio Recording v${{ steps.release_files.outputs.version }} (Build ${{ steps.release_files.outputs.build_code }})
           generate_release_notes: true
           files: |
             ${{ steps.release_files.outputs.apk_name }}
@@ -80,7 +83,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: PulseCap-debug-apk
+          name: AudioRecording-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14

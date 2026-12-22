@@ -74,6 +74,7 @@ import com.recordingaudio.saz.model.PlaybackState
 import com.recordingaudio.saz.model.RecordingEntity
 import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
+import com.recordingaudio.saz.model.StorageInfo
 import com.recordingaudio.saz.model.UpdateCheckResult
 import com.recordingaudio.saz.model.UserSettings
 import com.recordingaudio.saz.storage.RecordingFileManager
@@ -117,6 +118,10 @@ fun HomeScreen(
     onStopCapturePreview: () -> Unit = {},
     updateResult: UpdateCheckResult = UpdateCheckResult(),
     onOpenUpdateUrl: (String) -> Unit = {},
+    storageInfo: StorageInfo = StorageInfo(),
+    hasPendingCrash: Boolean = false,
+    onOpenBugReport: () -> Unit = {},
+    onDismissCrash: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scaling = LocalAppScaling.current
@@ -310,11 +315,57 @@ fun HomeScreen(
                 }
             }
 
+            // --- Uncaught Crash Report Banner ---
+            item(key = "crash_banner") {
+                AnimatedVisibility(
+                    visible = hasPendingCrash,
+                    enter = fadeIn(tween(animMs)),
+                    exit = fadeOut(tween(animMs))
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = SignalCoral.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, SignalCoral.copy(alpha = 0.50f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("crash_report_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = SignalCoral,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.crash_banner_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onOpenBugReport) {
+                                Text(stringResource(R.string.crash_banner_action), color = SignalCoral)
+                            }
+                            TextButton(onClick = onDismissCrash) {
+                                Text(stringResource(R.string.crash_banner_dismiss))
+                            }
+                        }
+                    }
+                }
+            }
+
             // --- Hero Capture Console ---
             item(key = "capture_console") {
                 CaptureConsoleCard(
                     snapshot = snapshot,
                     selectedPreset = settings.audioQualityPreset,
+                    storageInfo = storageInfo,
                     lowPerformanceVisualizer = settings.lowPerformanceVisualizer,
                     audioIconSize = audioIconSize,
                     uiScale = uiScale,
@@ -509,6 +560,7 @@ fun HomeScreen(
 private fun CaptureConsoleCard(
     snapshot: RecordingSnapshot,
     selectedPreset: AudioQualityPreset,
+    storageInfo: StorageInfo,
     lowPerformanceVisualizer: Boolean,
     audioIconSize: androidx.compose.ui.unit.Dp,
     uiScale: Float,
@@ -653,7 +705,10 @@ private fun CaptureConsoleCard(
                 ) {
                     Text(
                         text = if (snapshot.isCaptureActive) {
-                            "Capture session active • Start reuses it without prompting"
+                            val idleHint = snapshot.idleRemainingSec?.let { sec ->
+                                " · " + stringResource(R.string.idle_auto_stop_hint, RecordingFileManager.formatDuration(sec * 1000L))
+                            }.orEmpty()
+                            "Session: ${snapshot.captureSessionState.label}$idleHint"
                         } else {
                             "Enable live preview to monitor internal audio before recording"
                         },
@@ -676,6 +731,26 @@ private fun CaptureConsoleCard(
                 }
             }
 
+            // Free storage readout before recording
+            if (storageInfo.totalBytes > 0L) {
+                val freeText = RecordingFileManager.formatFileSize(storageInfo.availableBytes)
+                val storageColor = when {
+                    storageInfo.isCritical -> SignalCoral
+                    storageInfo.isLow -> SignalAmber
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Text(
+                    text = when {
+                        storageInfo.isCritical -> stringResource(R.string.storage_full_error, freeText)
+                        storageInfo.isLow -> stringResource(R.string.storage_low_warning, freeText)
+                        else -> stringResource(R.string.storage_free_label, freeText)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = storageColor,
+                    modifier = Modifier.testTag("storage_info_label")
+                )
+            }
+
             // Honest signal state warning when capture is active and produces NO_DATA, SILENCE, or CAPTURE_ERROR
             if ((snapshot.state == RecordingState.RECORDING || snapshot.isCaptureActive) &&
                 snapshot.state != RecordingState.PAUSED &&
@@ -686,11 +761,11 @@ private fun CaptureConsoleCard(
                 val warnColor = if (snapshot.diagnostics.signalState == CaptureSignalState.SILENCE) SignalAmber else SignalCoral
                 val warnMessage = when (snapshot.diagnostics.signalState) {
                     CaptureSignalState.NO_DATA ->
-                        "NO DATA: Zero PCM samples received from AudioRecord yet. Check playback source and capture permission."
+                        stringResource(R.string.no_capturable_audio_detected)
                     CaptureSignalState.CAPTURE_ERROR ->
                         snapshot.diagnostics.lastError ?: "CAPTURE ERROR: AudioRecord or MediaProjection failed."
                     else ->
-                        "SILENCE: PCM buffers received, but amplitude is below threshold. Some apps disallow AudioPlaybackCapture or playback is paused."
+                        stringResource(R.string.no_capturable_audio_detected)
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),

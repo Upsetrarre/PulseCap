@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Animation
 import androidx.compose.material.icons.outlined.Article
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Image
@@ -108,6 +109,7 @@ fun SettingsScreen(
     onSaveUpdateRepo: (String) -> Unit,
     onCheckForUpdates: () -> Unit,
     onOpenReleaseUrl: (String) -> Unit,
+    onToggleDeveloperLogging: (Boolean) -> Unit = {},
     onOpenPermissions: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -675,12 +677,41 @@ fun SettingsScreen(
                 )
             }
 
-            // Diagnostic Logs
+            // Developer Menu: Logging (Default OFF)
+            item(key = "developer_logging") {
+                SettingsCard(
+                    icon = Icons.Outlined.BugReport,
+                    title = stringResource(R.string.settings_dev_logging_title),
+                    subtitle = stringResource(R.string.settings_dev_logging_subtitle)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_dev_logging_warning),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SignalCoral,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                        )
+                        Switch(
+                            checked = settings.developerLoggingEnabled,
+                            onCheckedChange = onToggleDeveloperLogging,
+                            modifier = Modifier.testTag("developer_logging_switch")
+                        )
+                    }
+                }
+            }
+
+            // Bug Report & Diagnostic Logs
             item(key = "logs_nav") {
                 NavigationSettingsRow(
                     icon = Icons.Outlined.Article,
-                    title = stringResource(R.string.settings_logs_title),
-                    subtitle = stringResource(R.string.settings_logs_subtitle),
+                    title = stringResource(R.string.settings_bug_report_title),
+                    subtitle = stringResource(R.string.settings_bug_report_subtitle),
                     testTag = "settings_open_logs_button",
                     onClick = onOpenLogs
                 )

@@ -1,85 +1,92 @@
-# PulseCap
+# Audio Recording
 
-**Internal Playback Recorder for Android**
+![Version](https://img.shields.io/badge/version-v0.2.4_(Build_20)-2dd4bf)
+![Platform](https://img.shields.io/badge/Android-10%2B_for_internal_capture-38bdf8)
+![ABI](https://img.shields.io/badge/ABI-arm64--v8a-64748b)
+![License](https://img.shields.io/badge/license-MIT-34d399)
 
-PulseCap is an Android app project focused on capturing audio played by other apps through Android's official `AudioPlaybackCapture` API. The project is under active development; expect unfinished features, UI changes, and bugs.
+**Internal Playback Recorder for Android (`com.recordingaudio.saz`)**
 
-> **Development build — not a stable release.**
+Audio Recording captures internal playback audio directly from supported Android apps using the official `MediaProjection` and `AudioPlaybackCapture` APIs — without microphone input and without telemetry.
 
-## Project goals
+## Key Features
 
-- Capture eligible internal playback audio with Android's MediaProjection and AudioPlaybackCapture APIs.
-- Record locally and provide a simple recording history.
-- Offer a live PCM-based waveform and recording diagnostics.
-- Provide compact floating controls for recording actions.
-- Keep the app focused on recording rather than ads or unnecessary online features.
+- **Real Internal Audio Capture** — Captures eligible playback audio with live PCM diagnostics (`NO DATA`, `SILENCE`, `AUDIO DETECTED`, `CAPTURE ERROR`).
+- **Real Codecs** — Lossless **FLAC**, **MP3 (320 kbps)** via `jump3r`, and **Ogg Opus (96 kbps)** via `MediaCodec`.
+- **Live Audio Visualization** — Time-domain waveform, stereo waveform, and FFT frequency spectrum with configurable **0.2 s – 1.0 s** scroll window and direction.
+- **Floating Quick Controls** — Compact draggable bubble with animated radial menu (scaled by power-saving FPS preset) and independent floating waveform pill.
+- **5-Minute Idle Auto-Stop** — Clear session state machine (`IDLE → WAITING_SIGNAL → CAPTURING → IDLE_TIMEOUT`) that stops `MediaProjection`, `AudioRecord`, notification, and foreground service when idle.
+- **Developer Logging (OFF by default) & Bug Reports** — True no-op logger when disabled; when enabled, bounded rotating logs (max 5 files / 2 MB total). Export technical-only `.zip`/`.txt` bug reports with device info, last diagnostics, and uncaught crash reports.
+- **Customization & Languages** — Custom box color & brightness, staged DPI scaling (**Done / Cancel**), English & **Bahasa Indonesia** support.
+- **GitHub Update Check** — Read-only background check against GitHub Releases (12h cooldown) that opens the release page in your browser.
 
-Capture availability depends on Android version, user-granted MediaProjection permission, foreground-service requirements, and the source app's playback-capture policy. Some apps may intentionally prevent their audio from being captured.
+## Screenshots
 
-## Current development
+> Physical device screenshots for **v0.2.4 (Build 20)** can be added under `docs/screenshots/` after on-device verification.
 
-PulseCap is being actively iterated on. Implemented and experimental features may change between commits.
+## Requirements
 
-Work in progress includes:
-- Floating recording controls and draggable waveform overlay.
-- Live waveform preview independent of saving a recording.
-- Capture and recording lifecycle synchronization.
-- UI customization and Indonesian/English language support.
+- **Android 10+ (API 29)** required for internal `AudioPlaybackCapture` (`minSdk 24` for app install).
+- **Android 14+ (API 34)** requires `foregroundServiceType="mediaProjection"` and user consent per capture session.
+- **Architecture:** `arm64-v8a` only.
+- **Free Storage:** At least **50 MB** free space recommended before starting a recording.
 
-These items should not be considered fully released until verified on a physical Android device.
+## Installation
 
-## Build
+1. Open [GitHub Releases](https://github.com/Upsetrarre/Unknown/releases).
+2. Download the latest `AudioRecording-v0.2.4-build-20.apk`.
+3. Install the APK on your `arm64-v8a` Android device.
+4. Grant the requested permissions when prompted for internal capture.
 
-### Requirements
-- Android Studio with a compatible Android SDK.
-- JDK 17.
-- The Gradle wrapper included in this repository.
+> Note: Some apps intentionally disallow `AudioPlaybackCapture`. In those cases the app displays **"No capturable audio detected"**.
 
-### Build a debug APK
+## Manifest Permissions
 
-**Linux/macOS**
+| Permission | Purpose |
+| --- | --- |
+| `RECORD_AUDIO` | Required by Android `AudioPlaybackCaptureConfiguration` to capture internal playback audio (microphone is not used by default). |
+| `INTERNET` | Used **solely** for optional read-only GitHub Releases update checks. No audio, logs, or telemetry are ever uploaded. |
+| `FOREGROUND_SERVICE` & `FOREGROUND_SERVICE_MEDIA_PROJECTION` | Required on Android 14+ to run `MediaProjection` capture reliably while switching apps or rotating the screen. |
+| `POST_NOTIFICATIONS` | Displays ongoing recording status/controls and optional GitHub update notifications (Android 13+). |
+| `SYSTEM_ALERT_WINDOW` | Optional; enables the floating control bubble and waveform overlay only when enabled by the user. |
+| `WRITE_EXTERNAL_STORAGE` (`maxSdkVersion="28"`) | Legacy pre-Android 10 fallback only. Android 10+ uses zero-permission `MediaStore`. |
+
+## Privacy Statement
+
+- **100% local recordings** stored strictly on-device in `Music/Audio Recording/`.
+- **Zero telemetry** — no Firebase, Crashlytics, Analytics, or ad SDKs.
+- **Internet usage** is strictly limited to checking GitHub Releases metadata (`https://api.github.com/repos/{owner}/{repo}/releases/latest`).
+- **Bug reports** include only technical logs, device metadata, and capture diagnostics — never audio files or transcripts.
+- **Developer logging** defaults to **OFF** to save storage and battery.
+
+## Versioning & Changelog
+
+Release format: `v{versionName} (Build {versionCode})` — matching `app/build.gradle.kts` and GitHub Actions artifacts. See [CHANGELOG.md](CHANGELOG.md).
+
+- **v0.2.4 (Build 20)** — Stable-readiness release: 5-min idle auto-stop state machine, developer logging (default OFF, max 5 files / 2 MB), global crash handler, `.zip`/`.txt` bug reports, storage check & warning, rotation handling, privacy & permission disclosures, and updated docs.
+
+## Build from Source
+
+Requirements: JDK 17, Android SDK, and the included Gradle wrapper.
+
 ```bash
+# Linux / macOS
 chmod +x ./gradlew
 ./gradlew assembleDebug
+./gradlew :app:testDebugUnitTest
 ```
 
-**Windows**
-```powershell
-.\gradlew.bat assembleDebug
-```
+Output APK: `app/build/outputs/apk/debug/app-debug.apk`.
 
-The APK is normally generated at:
+GitHub Actions automatically builds and attaches `AudioRecording-v{version}-build-{code}.apk` on pushes to `main` or `v*` tags.
 
-```
-app/build/outputs/apk/debug/app-debug.apk
-```
+## Source & Attribution
 
-GitHub Actions also builds a debug APK when changes are pushed to `main`. Open the repository's **Actions** tab, select a successful build, and download the `PulseCap-debug-apk` artifact. Artifacts are temporary and follow the retention period configured in the workflow.
-
-## Permissions and privacy
-
-- Internal playback capture requires explicit user approval through Android's MediaProjection permission flow.
-- Android and individual source apps control whether playback can be captured.
-- Overlay controls require the Android “Display over other apps” permission when that feature is enabled.
-- Recordings are intended to be stored locally on the device.
-- Do not assume every app's audio can be captured; protected or capture-disallowed playback may produce no audio.
-
-## Project configuration
-
-- Application ID: `com.recordingaudio.saz`
-- Current configured ABI: `arm64-v8a`
-- Minimum SDK: `24`
-
-## Contributing, bug reports, and support
-
-Found a bug? Open a GitHub issue with clear reproduction steps, device and Android version, and relevant logs with personal information and secrets removed.
-
-If you know how to fix it, feel free to fork the project and submit a pull request. If you don't, report the issue and let the maintainer take a look. No paid support or guaranteed response time is provided; this is a community-driven project maintained in the maintainer's spare time.
-
-Please do not publish keystore files, signing passwords, API keys, or private credentials in issues or commits.
+- Repository: `https://github.com/Upsetrarre/PulseCap`
+- Originally inspired by / based on community Android `MediaProjection` & `AudioPlaybackCapture` internal recording architectures.
 
 ## License
 
-PulseCap's original source code is licensed under the **MIT License**. See [LICENSE](LICENSE).
+Original source code is licensed under the **MIT License** — see [LICENSE](LICENSE).
 
-Third-party libraries, assets, and other bundled components remain subject to their own respective licenses and notices. The MIT license for this repository does not replace those third-party terms.
+Third-party libraries remain under their respective licenses — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Notably, `de.sciss:jump3r` (optional MP3 encoder) is licensed under **LGPL 2.1**.

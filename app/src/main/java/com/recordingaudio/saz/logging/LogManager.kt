@@ -21,15 +21,17 @@ import java.io.FileWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 100% local diagnostic logging engine.
  *
- * Privacy guarantee:
+ * Privacy & performance guarantees:
+ * - Developer logging defaults to OFF: when disabled, [log] and [logException] are true no-ops
+ *   (zero coroutine dispatch, zero Room insert, zero file I/O).
  * - Zero Firebase, Crashlytics, Analytics, telemetry, or network calls.
- * - Never logs raw audio samples, personal content, or authentication tokens.
- * - Stores bounded rotating log files under Documents/com.recordingaudio.saz/
- *   (app-scoped Documents on strict Scoped Storage, mirrored to shared Documents via MediaStore on API 29+ when requested/exported).
+ * - Never logs raw audio samples, transcripts, personal content, or authentication tokens.
+ * - Bounded rotation: max [MAX_LOG_FILES] files / ~2 MB total under Documents/com.recordingaudio.saz/.
  */
 class LogManager(
     private val context: Context,
@@ -38,6 +40,13 @@ class LogManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fileMutex = Mutex()
     private val tsFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+
+    @Volatile
+    private var loggingEnabled: Boolean = false
+    private val noOpCounter = AtomicInteger(0)
+
+    val isLoggingEnabled: Boolean
+        get() = loggingEnabled
 
     val logs: Flow<List<LogEntity>> = logDao.observeLatest()
 
@@ -50,11 +59,20 @@ class LogManager(
     val displayLogLocation: String
         get() = "Documents/$LOG_FOLDER_NAME/"
 
+    fun setLoggingEnabled(enabled: Boolean) {
+        loggingEnabled = enabled
+    }
+
     fun log(severity: LogSeverity, component: String, message: String) {
+        if (!loggingEnabled) {
+            noOpCounter.incrementAndGet()
+            return
+        }
         val ts = System.currentTimeMillis()
         val sanitizedComp = component.take(40)
         val sanitizedMsg = message.take(1200)
         scope.launch {
+            if (!loggingEnabled) return@launch
             runCatching {
                 logDao.insert(
                     LogEntity(
@@ -71,6 +89,10 @@ class LogManager(
     }
 
     fun logException(component: String, contextMessage: String, throwable: Throwable) {
+        if (!loggingEnabled) {
+            noOpCounter.incrementAndGet()
+            return
+        }
         val stack = throwable.stackTraceToString().take(900)
         log(LogSeverity.ERROR, component, "$contextMessage: ${throwable.javaClass.simpleName}: ${throwable.message}\n$stack")
     }
@@ -95,12 +117,31 @@ class LogManager(
     }
 
     /**
+     * Atomically snapshots all rotating log files (oldest -> newest) under [fileMutex]
+     * so concurrent rotation cannot truncate or drop entries during Bug Report export.
+     */
+    suspend fun snapshotRotatingLogFiles(): List<Pair<String, String>> = fileMutex.withLock {
+        val results = mutableListOf<Pair<String, String>>()
+        for (idx in (MAX_LOG_FILES - 1) downTo 1) {
+            val f = File(logDirectory, rotatedFileName(idx))
+            if (f.exists() && f.isFile && f.length() > 0L) {
+                runCatching { results.add(f.name to f.readText(Charsets.UTF_8)) }
+            }
+        }
+        val active = File(logDirectory, ACTIVE_LOG_FILE)
+        if (active.exists() && active.isFile && active.length() > 0L) {
+            runCatching { results.add(active.name to active.readText(Charsets.UTF_8)) }
+        }
+        results
+    }
+
+    /**
      * Saves a snapshot CSV into the user-visible shared Documents/com.recordingaudio.saz/ directory
      * via MediaStore on Android 10+ (or legacy directory pre-Q).
      */
     suspend fun writeExportSnapshotToDocuments(): Result<Uri> = runCatching {
         val csv = buildCsv()
-        val fileName = "pulsecap_logs_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.csv"
+        val fileName = "audio_recording_logs_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.csv"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
@@ -133,12 +174,8 @@ class LogManager(
     ) {
         fileMutex.withLock {
             runCatching {
+                rotateFilesIfNeeded(logDirectory, MAX_LOG_FILES, MAX_LOG_FILE_BYTES)
                 val active = File(logDirectory, ACTIVE_LOG_FILE)
-                if (active.exists() && active.length() >= MAX_LOG_FILE_BYTES) {
-                    val backup = File(logDirectory, BACKUP_LOG_FILE)
-                    if (backup.exists()) backup.delete()
-                    active.renameTo(backup)
-                }
                 val line = "[${tsFmt.format(Date(timestampMs))}] [$severity] [$component] $message\n"
                 FileWriter(active, true).use { it.write(line) }
             }
@@ -147,10 +184,42 @@ class LogManager(
 
     companion object {
         const val LOG_FOLDER_NAME = "com.recordingaudio.saz"
-        const val ACTIVE_LOG_FILE = "pulsecap_current.log"
-        const val BACKUP_LOG_FILE = "pulsecap_previous.log"
+        const val ACTIVE_LOG_FILE = "audio_recording_current.log"
         const val MAX_LOG_ENTRIES = 500
-        const val MAX_LOG_FILE_BYTES = 512L * 1024L // 512 KB bounded rotation
+        const val MAX_LOG_FILES = 5
+        const val MAX_LOG_FILE_BYTES = 400L * 1024L // 5 × 400 KB = 2.0 MB max total
+        const val MAX_TOTAL_LOG_BYTES = MAX_LOG_FILES * MAX_LOG_FILE_BYTES
+
+        fun rotatedFileName(index: Int): String = "audio_recording_$index.log"
+
+        /**
+         * Bounded rotation keeping at most [maxFiles] files and enforcing [maxFileBytes] per file.
+         * Exposed as a pure helper for direct JVM unit testing.
+         */
+        fun rotateFilesIfNeeded(
+            dir: File,
+            maxFiles: Int = MAX_LOG_FILES,
+            maxFileBytes: Long = MAX_LOG_FILE_BYTES
+        ) {
+            if (!dir.exists()) dir.mkdirs()
+            val active = File(dir, ACTIVE_LOG_FILE)
+            if (!active.exists() || active.length() < maxFileBytes) return
+
+            val oldest = File(dir, rotatedFileName(maxFiles - 1))
+            if (oldest.exists()) oldest.delete()
+
+            for (i in (maxFiles - 2) downTo 1) {
+                val src = File(dir, rotatedFileName(i))
+                val dst = File(dir, rotatedFileName(i + 1))
+                if (src.exists()) {
+                    if (dst.exists()) dst.delete()
+                    src.renameTo(dst)
+                }
+            }
+            val firstBackup = File(dir, rotatedFileName(1))
+            if (firstBackup.exists()) firstBackup.delete()
+            active.renameTo(firstBackup)
+        }
 
         fun formatLogsAsCsv(entries: List<LogEntity>): String {
             val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)

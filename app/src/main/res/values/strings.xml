@@ -74,4 +74,27 @@
     <string name="vis_color">Visualization Color</string>
     <string name="update_banner_title">Update available: %1$s</string>
     <string name="update_banner_action">View</string>
+
+    <string name="settings_dev_logging_title">Developer Logging</string>
+    <string name="settings_dev_logging_subtitle">Off by default. When off, logging is completely disabled (no-op).</string>
+    <string name="settings_dev_logging_warning">Enable only for debugging — increases storage and battery usage.</string>
+    <string name="settings_bug_report_title">Bug Report &amp; Logs</string>
+    <string name="settings_bug_report_subtitle">Export technical logs, device info, and diagnostics (.txt / .zip)</string>
+
+    <string name="bug_report_title">Bug Report</string>
+    <string name="bug_report_privacy">Technical logs only — no audio recordings or transcripts are included.</string>
+    <string name="bug_report_share_zip">Share .zip</string>
+    <string name="bug_report_share_txt">Share .txt</string>
+    <string name="bug_report_copy">Copy Report</string>
+    <string name="bug_report_logging_off_note">Developer logging is OFF. Enable it in Settings to record new runtime logs.</string>
+
+    <string name="crash_banner_title">Previous crash report saved locally</string>
+    <string name="crash_banner_action">Bug Report</string>
+    <string name="crash_banner_dismiss">Dismiss</string>
+
+    <string name="storage_free_label">Free: %1$s</string>
+    <string name="storage_low_warning">Storage is running low (%1$s free).</string>
+    <string name="storage_full_error">Insufficient storage space (%1$s free, need at least 50 MB).</string>
+    <string name="no_capturable_audio_detected">No capturable audio detected. Source app may disallow AudioPlaybackCapture or playback is paused.</string>
+    <string name="idle_auto_stop_hint">Auto-stop in %1$s</string>
 </resources>

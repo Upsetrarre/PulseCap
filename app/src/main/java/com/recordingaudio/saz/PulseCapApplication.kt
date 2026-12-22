@@ -8,13 +8,22 @@ import com.recordingaudio.saz.audio.AudioPlaybackManager
 import com.recordingaudio.saz.data.AppDatabase
 import com.recordingaudio.saz.data.RecordingRepository
 import com.recordingaudio.saz.data.SettingsRepository
+import com.recordingaudio.saz.logging.CrashHandler
 import com.recordingaudio.saz.logging.LogManager
 import com.recordingaudio.saz.model.LogSeverity
 import com.recordingaudio.saz.permissions.PermissionManager
 import com.recordingaudio.saz.service.RecordingNotificationManager
 import com.recordingaudio.saz.storage.RecordingFileManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class PulseCapApplication : Application() {
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var database: AppDatabase
         private set
@@ -39,6 +48,8 @@ class PulseCapApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashHandler.install(this)
+
         database = AppDatabase.getInstance(this)
         logManager = LogManager(this, database.logDao())
         settingsRepository = SettingsRepository(this)
@@ -50,16 +61,29 @@ class PulseCapApplication : Application() {
         notificationManager = RecordingNotificationManager(this)
         permissionManager = PermissionManager(this)
 
+        // Keep LogManager strictly synchronized with persisted developerLoggingEnabled (default OFF)
+        appScope.launch {
+            settingsRepository.settings
+                .map { it.developerLoggingEnabled }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    logManager.setLoggingEnabled(enabled)
+                    if (enabled) {
+                        logManager.log(
+                            LogSeverity.INFO,
+                            "App",
+                            "Audio Recording v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) | " +
+                                "pkg=$packageName | SDK=${Build.VERSION.SDK_INT} | " +
+                                "ABIs=${Build.SUPPORTED_ABIS.joinToString()} | " +
+                                "recAudio=${permissionManager.isRecordAudioGranted()} | " +
+                                "notif=${permissionManager.areNotificationsGranted()} | " +
+                                "overlay=${permissionManager.isOverlayGranted()} | " +
+                                "batteryUnrestricted=${permissionManager.isBatteryUnrestricted()}"
+                        )
+                    }
+                }
+        }
+
         fileManager.cleanupStaleTempFiles()
-        logManager.log(
-            LogSeverity.INFO,
-            "App",
-            "Audio Recording started | pkg=$packageName | SDK=${Build.VERSION.SDK_INT} | " +
-                "ABIs=${Build.SUPPORTED_ABIS.joinToString()} | " +
-                "recAudio=${permissionManager.isRecordAudioGranted()} | " +
-                "notif=${permissionManager.areNotificationsGranted()} | " +
-                "overlay=${permissionManager.isOverlayGranted()} | " +
-                "batteryUnrestricted=${permissionManager.isBatteryUnrestricted()}"
-        )
     }
 }
