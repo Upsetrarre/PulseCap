@@ -50,23 +50,19 @@ fun resolveBoxSurface(
     val b = brightness.coerceIn(MIN_BOX_BRIGHTNESS, MAX_BOX_BRIGHTNESS)
     val surfaceAlpha = if (isCustomBackground) (0.12f + b * 0.82f).coerceIn(0.12f, 0.94f) else 1f
     if (preset == BoxColorPreset.DEFAULT) {
-        val adjustedSurface = if (b < 0.85f) {
-            lerp(Color(0xFF030305), baseSurface, (b / 0.85f).coerceIn(0.01f, 1f))
+        val smokedBase = Color(0xFF0F141E)
+        val smokedHigh = Color(0xFF171E2C)
+        val smokedAlpha = if (isCustomBackground) {
+            (0.22f + b * 0.56f).coerceIn(0.22f, 0.78f)
         } else {
-            lerp(baseSurface, Color.White, ((b - 0.85f) / 0.15f) * 0.14f)
+            (0.45f + b * 0.35f).coerceIn(0.45f, 0.82f)
         }
-        val adjustedHigh = if (b < 0.85f) {
-            lerp(Color(0xFF06070A), baseSurfaceHigh, (b / 0.85f).coerceIn(0.03f, 1f))
-        } else {
-            lerp(baseSurfaceHigh, Color.White, ((b - 0.85f) / 0.15f) * 0.16f)
-        }
-        val outline = if (b < 0.25f) lerp(baseOutline, Color.White, 0.18f) else baseOutline
         return BoxSurfacePalette(
-            surface = adjustedSurface.copy(alpha = surfaceAlpha),
-            surfaceVariant = adjustedHigh.copy(alpha = (surfaceAlpha + 0.04f).coerceAtMost(1f)),
-            onSurface = baseOnSurface,
-            onSurfaceVariant = baseOnSecondary,
-            outlineVariant = outline
+            surface = smokedBase.copy(alpha = smokedAlpha),
+            surfaceVariant = smokedHigh.copy(alpha = (smokedAlpha + 0.08f).coerceAtMost(0.92f)),
+            onSurface = OnDarkPrimary,
+            onSurfaceVariant = OnDarkSecondary,
+            outlineVariant = Color(0x2EFFFFFF)
         )
     }
 

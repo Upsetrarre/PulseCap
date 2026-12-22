@@ -62,10 +62,8 @@ fun DiagnosticsPanel(
         }
     }
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    GlassCard(
+        shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
         modifier = modifier
             .fillMaxWidth()
             .testTag("diagnostics_panel")

@@ -9,8 +9,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.recordingaudio.saz.R
 import com.recordingaudio.saz.model.PermissionItemStatus
+import com.recordingaudio.saz.ui.components.GlassCard
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
 import com.recordingaudio.saz.ui.theme.SignalCoral
 import com.recordingaudio.saz.ui.theme.StatusEmerald
@@ -51,6 +55,8 @@ fun PermissionsScreen(
     BackHandler(onBack = onBack)
     val appIconSize = (22f * LocalAppScaling.current.appIconScale).dp
 
+    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -59,7 +65,12 @@ fun PermissionsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = 10.dp,
+                bottom = 28.dp + bottomInset
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "topbar") {
@@ -98,13 +109,12 @@ fun PermissionsScreen(
 
             items(items = permissions, key = { it.id }) { item ->
                 val accent = if (item.isGranted) StatusEmerald else SignalCoral
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                GlassCard(
+                    shape = RoundedCornerShape(18.dp),
+                    borderColor = accent.copy(alpha = 0.45f),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable { onPermissionTap(item) }
                         .testTag("permission_row_${item.id}")
                 ) {

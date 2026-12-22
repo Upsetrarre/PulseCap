@@ -62,10 +62,8 @@ fun LanguageSettingsCard(
     modifier: Modifier = Modifier
 ) {
     val iconSize = (22f * LocalAppScaling.current.appIconScale).dp
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    GlassCard(
+        shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
         modifier = modifier
             .fillMaxWidth()
             .testTag("language_settings_card")
@@ -142,10 +140,8 @@ fun BoxStyleSettingsCard(
         isCustomBackground = isCustomBackground
     )
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    GlassCard(
+        shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
         modifier = modifier
             .fillMaxWidth()
             .testTag("box_style_settings_card")
@@ -311,10 +307,8 @@ fun GitHubUpdatesSettingsCard(
     val iconSize = (22f * LocalAppScaling.current.appIconScale).dp
     var repoDraft by remember(repoSlug) { mutableStateOf(repoSlug) }
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    GlassCard(
+        shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
         modifier = modifier
             .fillMaxWidth()
             .testTag("github_updates_card")

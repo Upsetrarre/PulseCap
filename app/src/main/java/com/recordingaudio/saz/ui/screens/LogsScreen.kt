@@ -9,8 +9,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,6 +56,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.recordingaudio.saz.R
 import com.recordingaudio.saz.model.LogEntity
+import com.recordingaudio.saz.ui.components.GlassCard
+import com.recordingaudio.saz.ui.components.GlassDefaults
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
 import com.recordingaudio.saz.ui.theme.SignalAmber
 import com.recordingaudio.saz.ui.theme.SignalCoral
@@ -149,10 +154,8 @@ fun LogsScreen(
             }
 
             // Bug Report Card (technical logs + device info + diagnostics + crash log)
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            GlassCard(
+                shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 4.dp)
@@ -344,9 +347,15 @@ fun LogsScreen(
                     )
                 }
             } else {
+                val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = 8.dp,
+                        bottom = 24.dp + bottomInset
+                    ),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(items = filteredLogs, key = { it.id }) { entry ->
@@ -356,10 +365,11 @@ fun LogsScreen(
                             "INFO" -> StatusEmerald
                             else -> StudioCyan
                         }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        GlassCard(
+                            shape = RoundedCornerShape(14.dp),
+                            blurRadius = 12.dp,
+                            shadowElevation = 4.dp,
+                            enableRealTimeBlur = false,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -404,6 +414,7 @@ fun LogsScreen(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
+            containerColor = GlassDefaults.DialogFill,
             title = { Text("Clear Local Logs?") },
             text = {
                 Text("This permanently clears all stored diagnostic logs in the app database and rotating log files under $logLocation.")

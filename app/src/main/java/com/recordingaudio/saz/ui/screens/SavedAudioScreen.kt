@@ -8,8 +8,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -55,6 +58,8 @@ import com.recordingaudio.saz.R
 import com.recordingaudio.saz.model.PlaybackState
 import com.recordingaudio.saz.model.RecordingEntity
 import com.recordingaudio.saz.storage.RecordingFileManager
+import com.recordingaudio.saz.ui.components.GlassCard
+import com.recordingaudio.saz.ui.components.GlassDefaults
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
 import com.recordingaudio.saz.ui.theme.SignalCoral
 import com.recordingaudio.saz.ui.theme.StatusEmerald
@@ -88,6 +93,8 @@ fun SavedAudioScreen(
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<RecordingEntity?>(null) }
 
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -101,7 +108,7 @@ fun SavedAudioScreen(
                 start = (18f * uiScale).dp,
                 end = (18f * uiScale).dp,
                 top = 14.dp,
-                bottom = 28.dp
+                bottom = 108.dp + navBarBottom
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -149,10 +156,8 @@ fun SavedAudioScreen(
 
             if (recordings.isEmpty()) {
                 item(key = "empty_history") {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    GlassCard(
+                        shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -207,6 +212,7 @@ fun SavedAudioScreen(
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
+            containerColor = GlassDefaults.DialogFill,
             title = { Text("Rename Recording") },
             text = {
                 OutlinedTextField(
@@ -242,6 +248,7 @@ fun SavedAudioScreen(
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
+            containerColor = GlassDefaults.DialogFill,
             title = { Text("Delete Recording?") },
             text = {
                 Text("This permanently removes \"${target.fileName}\" from your device. Other files will not be affected.")
@@ -278,10 +285,10 @@ private fun PlaybackDeckCard(
     val maxDur = playbackState.durationMs.coerceAtLeast(1L)
     val sliderPos = (playbackState.positionMs.toFloat() / maxDur.toFloat()).coerceIn(0f, 1f)
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+    GlassCard(
+        shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
+        fillColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -363,17 +370,13 @@ private fun RecordingHistoryRow(
         SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.US).format(Date(recording.createdAtMs))
     }
 
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                !isAccessible -> SignalCoral.copy(alpha = 0.55f)
-                isActive -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.outlineVariant
-            }
-        ),
+    GlassCard(
+        shape = RoundedCornerShape(18.dp),
+        borderColor = when {
+            !isAccessible -> SignalCoral.copy(alpha = 0.55f)
+            isActive -> MaterialTheme.colorScheme.primary
+            else -> GlassDefaults.Border
+        },
         modifier = Modifier
             .fillMaxWidth()
             .testTag("recording_item_${recording.id}")

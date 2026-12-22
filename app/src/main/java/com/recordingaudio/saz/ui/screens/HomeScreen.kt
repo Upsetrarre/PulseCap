@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,6 +65,9 @@ import com.recordingaudio.saz.model.UpdateCheckResult
 import com.recordingaudio.saz.model.UserSettings
 import com.recordingaudio.saz.storage.RecordingFileManager
 import com.recordingaudio.saz.ui.components.DiagnosticsPanel
+import com.recordingaudio.saz.ui.components.GlassCard
+import com.recordingaudio.saz.ui.components.GlassContainer
+import com.recordingaudio.saz.ui.components.GlassDefaults
 import com.recordingaudio.saz.ui.components.MainWaveformDefaults
 import com.recordingaudio.saz.ui.components.MainWaveformVisualizer
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
@@ -98,6 +104,8 @@ fun HomeScreen(
     val audioIconSize = (24f * scaling.audioIconScale).dp
     val animMs = settings.animationPreset.transitionDurationMs
 
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -110,7 +118,7 @@ fun HomeScreen(
                 start = (18f * uiScale).dp,
                 end = (18f * uiScale).dp,
                 top = 12.dp,
-                bottom = 28.dp
+                bottom = 108.dp + navBarBottom
             ),
             verticalArrangement = Arrangement.spacedBy((14f * uiScale).dp)
         ) {
@@ -177,17 +185,16 @@ fun HomeScreen(
                     exit = fadeOut(tween(animMs))
                 ) {
                     val isError = err != null
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isError) {
-                            SignalCoral.copy(alpha = 0.16f)
+                    GlassContainer(
+                        shape = RoundedCornerShape(16.dp),
+                        fillColor = if (isError) {
+                            SignalCoral.copy(alpha = 0.22f)
                         } else {
-                            StatusEmerald.copy(alpha = 0.16f)
+                            StatusEmerald.copy(alpha = 0.20f)
                         },
-                        border = BorderStroke(
-                            1.dp,
-                            if (isError) SignalCoral.copy(alpha = 0.55f) else StatusEmerald.copy(alpha = 0.55f)
-                        ),
+                        borderColor = if (isError) SignalCoral.copy(alpha = 0.50f) else StatusEmerald.copy(alpha = 0.50f),
+                        blurRadius = 14.dp,
+                        shadowElevation = 6.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -224,10 +231,12 @@ fun HomeScreen(
                     enter = fadeIn(tween(animMs)),
                     exit = fadeOut(tween(animMs))
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = StatusEmerald.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, StatusEmerald.copy(alpha = 0.50f)),
+                    GlassContainer(
+                        shape = RoundedCornerShape(16.dp),
+                        fillColor = StatusEmerald.copy(alpha = 0.20f),
+                        borderColor = StatusEmerald.copy(alpha = 0.48f),
+                        blurRadius = 14.dp,
+                        shadowElevation = 6.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("update_available_banner")
@@ -273,10 +282,12 @@ fun HomeScreen(
                     enter = fadeIn(tween(animMs)),
                     exit = fadeOut(tween(animMs))
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = SignalCoral.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, SignalCoral.copy(alpha = 0.50f)),
+                    GlassContainer(
+                        shape = RoundedCornerShape(16.dp),
+                        fillColor = SignalCoral.copy(alpha = 0.20f),
+                        borderColor = SignalCoral.copy(alpha = 0.48f),
+                        blurRadius = 14.dp,
+                        shadowElevation = 6.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("crash_report_banner")
@@ -374,10 +385,8 @@ private fun CaptureConsoleCard(
         RecordingState.STOPPING -> "FINALIZING"
     }
 
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    GlassCard(
+        shape = RoundedCornerShape(GlassDefaults.HeroCornerRadius),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

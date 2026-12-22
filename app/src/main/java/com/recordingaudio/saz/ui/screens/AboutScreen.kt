@@ -8,8 +8,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,6 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.recordingaudio.saz.BuildConfig
 import com.recordingaudio.saz.R
+import com.recordingaudio.saz.ui.components.GlassCard
+import com.recordingaudio.saz.ui.components.GlassDefaults
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
 
 @Composable
@@ -44,6 +49,8 @@ fun AboutScreen(
     BackHandler(onBack = onBack)
     val appIconSize = (22f * LocalAppScaling.current.appIconScale).dp
 
+    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -52,7 +59,12 @@ fun AboutScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = 10.dp,
+                bottom = 28.dp + bottomInset
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item(key = "topbar") {
@@ -81,10 +93,8 @@ fun AboutScreen(
             }
 
             item(key = "hero") {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                GlassCard(
+                    shape = RoundedCornerShape(GlassDefaults.HeroCornerRadius),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -218,10 +228,8 @@ private fun AboutSectionCard(
     title: String,
     content: @Composable () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    GlassCard(
+        shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

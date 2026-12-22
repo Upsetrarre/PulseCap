@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -77,6 +80,8 @@ import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.ui.components.AudioVisualizationSettingsCard
 import com.recordingaudio.saz.ui.components.BoxStyleSettingsCard
 import com.recordingaudio.saz.ui.components.GitHubUpdatesSettingsCard
+import com.recordingaudio.saz.ui.components.GlassCard
+import com.recordingaudio.saz.ui.components.GlassDefaults
 import com.recordingaudio.saz.ui.components.LanguageSettingsCard
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
 import com.recordingaudio.saz.ui.theme.SignalCoral
@@ -149,6 +154,8 @@ fun SettingsScreen(
     val hasPendingBoxStyleChanges = pendingBoxColorPreset != settings.boxColorPreset ||
         abs(pendingBoxBrightness - settings.boxBrightness) > 0.005f
 
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -161,7 +168,7 @@ fun SettingsScreen(
                 start = (18f * uiScale).dp,
                 end = (18f * uiScale).dp,
                 top = 10.dp,
-                bottom = 36.dp
+                bottom = 108.dp + navBarBottom
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -428,10 +435,8 @@ fun SettingsScreen(
 
             // Low-Performance Visualizer Fallback Toggle
             item(key = "low_perf_visualizer") {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                GlassCard(
+                    shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -616,10 +621,8 @@ fun SettingsScreen(
 
             // Floating Quick Control Toggle
             item(key = "floating_controls") {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                GlassCard(
+                    shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -792,10 +795,8 @@ private fun SettingsCard(
     subtitle: String,
     content: @Composable () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    GlassCard(
+        shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -840,13 +841,11 @@ private fun NavigationSettingsRow(
     testTag: String,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    GlassCard(
+        shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(GlassDefaults.CardCornerRadius))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {

@@ -9,6 +9,9 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.view.Surface
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -25,9 +28,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -45,59 +51,98 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * GPU-accelerated studio background with optional sensor-driven parallax motion.
+ * GPU-accelerated studio background with smooth sensor-driven parallax motion.
  *
  * Motion behavior:
  * - Active ONLY when the user selects an imported custom image (BackgroundTemplate.CUSTOM)
- * - Auto-detects Gyroscope and/or Accelerometer on each device; degrades silently to static if absent
- * - Remaps sensor axes using the active Display rotation (LocalView.current.display?.rotation)
- * - Applies scale (1.08f) + translation purely via GPU graphicsLayer so edges never clip
- * - Separates bitmap decoding from API 31+ blur so blur updates apply instantly on GPU
+ * - Respects app & system reduced-motion settings
+ * - Prefers fused TYPE_ROTATION_VECTOR / TYPE_GRAVITY before low-pass filtered TYPE_ACCELEROMETER
+ * - Smooths target X/Y with animateFloatAsState(spring(NoBouncy, VeryLow)) to prevent jitter
+ * - Applies overscan scale (1.09f) + translation purely via GPU graphicsLayer so edges never leak
+ * - Records the rendered backdrop into [backgroundLayer] so glass cards/dock can blur it in real time
  */
 @Composable
 fun StudioBackground(
     settings: UserSettings,
     modifier: Modifier = Modifier,
+    backgroundLayer: GraphicsLayer? = null,
+    reducedMotion: Boolean = false,
+    onCustomBackgroundReady: ((Boolean) -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val bgPath = settings.customBackgroundPath
     val useCustom = settings.backgroundTemplate == BackgroundTemplate.CUSTOM &&
         !bgPath.isNullOrBlank() && File(bgPath).exists()
 
+    val blurPercent = settings.backgroundBlurPercent.coerceIn(0, 100)
+    var rawBitmap by remember(bgPath, useCustom) { mutableStateOf<Bitmap?>(null) }
+    var displayBitmap by remember(bgPath, useCustom, blurPercent, Build.VERSION.SDK_INT) {
+        mutableStateOf<Bitmap?>(null)
+    }
+
+    LaunchedEffect(bgPath, useCustom) {
+        if (!useCustom || bgPath == null) {
+            rawBitmap = null
+            displayBitmap = null
+            onCustomBackgroundReady?.invoke(true)
+            return@LaunchedEffect
+        }
+        onCustomBackgroundReady?.invoke(false)
+        rawBitmap = withContext(Dispatchers.IO) {
+            decodeSampledBitmap(bgPath, 1080)
+        }
+    }
+
+    LaunchedEffect(rawBitmap, blurPercent, useCustom) {
+        if (!useCustom) return@LaunchedEffect
+        val base = rawBitmap ?: run {
+            displayBitmap = null
+            return@LaunchedEffect
+        }
+        displayBitmap = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && blurPercent > 0) {
+            withContext(Dispatchers.Default) {
+                legacySoftBlur(base, blurPercent)
+            }
+        } else {
+            base
+        }
+        onCustomBackgroundReady?.invoke(true)
+    }
+
+    val motionOffset = rememberMotionParallaxOffset(
+        enabled = useCustom && !reducedMotion,
+        maxShiftDp = PARALLAX_MAX_SHIFT_DP
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        if (useCustom && bgPath != null) {
-            val blurPercent = settings.backgroundBlurPercent.coerceIn(0, 100)
-            var rawBitmap by remember(bgPath) { mutableStateOf<Bitmap?>(null) }
-            var displayBitmap by remember(bgPath, blurPercent, Build.VERSION.SDK_INT) { mutableStateOf<Bitmap?>(null) }
-
-            LaunchedEffect(bgPath) {
-                rawBitmap = withContext(Dispatchers.IO) {
-                    decodeSampledBitmap(bgPath, 1080)
-                }
-            }
-
-            LaunchedEffect(rawBitmap, blurPercent) {
-                val base = rawBitmap ?: run {
-                    displayBitmap = null
-                    return@LaunchedEffect
-                }
-                displayBitmap = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && blurPercent > 0) {
-                    withContext(Dispatchers.Default) {
-                        legacySoftBlur(base, blurPercent)
+        // Dedicated background layer recorded for real-time glassmorphism blur
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (backgroundLayer != null) {
+                        Modifier.drawWithContent {
+                            backgroundLayer.record {
+                                this@drawWithContent.drawContent()
+                            }
+                            drawLayer(backgroundLayer)
+                        }
+                    } else {
+                        Modifier
                     }
-                } else {
-                    base
-                }
-            }
-
-            val motionOffset = rememberMotionParallaxOffset(enabled = true, maxShiftDp = 18f)
-
+                )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            )
             val bmp = displayBitmap
-            if (bmp != null) {
+            if (useCustom && bmp != null) {
                 val blurRadius = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurPercent > 0) {
                     ((blurPercent / 100f) * 32f).dp
                 } else {
@@ -120,7 +165,7 @@ fun StudioBackground(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.34f))
+                        .background(Color.Black.copy(alpha = 0.28f))
                 )
             }
         }
@@ -134,32 +179,43 @@ private fun rememberMotionParallaxOffset(
     enabled: Boolean,
     maxShiftDp: Float
 ): Pair<Float, Float> {
-    if (!enabled) return 0f to 0f
-
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val view = LocalView.current
     val density = LocalDensity.current
     val maxShiftPx = remember(density, maxShiftDp) { with(density) { maxShiftDp.dp.toPx() } }
 
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
+    var targetOffsetX by remember { mutableFloatStateOf(0f) }
+    var targetOffsetY by remember { mutableFloatStateOf(0f) }
 
-    DisposableEffect(context, lifecycleOwner, maxShiftPx) {
-        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val gyro = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-        val accel = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-
-        if (sensorManager == null || (gyro == null && accel == null)) {
-            offsetX = 0f
-            offsetY = 0f
+    DisposableEffect(enabled, context, lifecycleOwner, maxShiftPx) {
+        if (!enabled) {
+            targetOffsetX = 0f
+            targetOffsetY = 0f
             return@DisposableEffect onDispose {}
         }
 
-        var smoothX = 0f
-        var smoothY = 0f
-        var gravityX = 0f
-        var gravityY = 0f
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val rotationVector = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val gravity = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        val accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val gyro = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+
+        val activeSensor = rotationVector ?: gravity ?: accelerometer ?: gyro
+        if (sensorManager == null || activeSensor == null) {
+            targetOffsetX = 0f
+            targetOffsetY = 0f
+            return@DisposableEffect onDispose {}
+        }
+
+        var baselinePitch = 0f
+        var baselineRoll = 0f
+        var hasBaseline = false
+        val rotationMatrix = FloatArray(9)
+        val orientationAngles = FloatArray(3)
+
+        var filteredX = 0f
+        var filteredY = 0f
         var gyroAccumX = 0f
         var gyroAccumY = 0f
         var lastGyroTsNs = 0L
@@ -168,6 +224,66 @@ private fun rememberMotionParallaxOffset(
             override fun onSensorChanged(event: SensorEvent) {
                 val rotation = view.display?.rotation ?: Surface.ROTATION_0
                 when (event.sensor.type) {
+                    Sensor.TYPE_ROTATION_VECTOR -> {
+                        SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+                        SensorManager.getOrientation(rotationMatrix, orientationAngles)
+                        val pitch = orientationAngles[1]
+                        val roll = orientationAngles[2]
+                        if (!hasBaseline) {
+                            baselinePitch = pitch
+                            baselineRoll = roll
+                            hasBaseline = true
+                        } else {
+                            // Ultra-gentle baseline drift tracking so holding phone at any angle feels centered
+                            baselinePitch += (pitch - baselinePitch) * 0.008f
+                            baselineRoll += (roll - baselineRoll) * 0.008f
+                        }
+                        val deltaRoll = roll - baselineRoll
+                        val deltaPitch = pitch - baselinePitch
+                        val (rx, ry) = remapMotionAxes(deltaRoll, deltaPitch, rotation)
+                        val (cx, cy) = clampParallaxOffset(
+                            dx = (rx / 0.35f) * maxShiftPx,
+                            dy = (ry / 0.35f) * maxShiftPx,
+                            maxPx = maxShiftPx
+                        )
+                        // Low-pass filter before feeding into very-low-stiffness spring
+                        filteredX += (cx - filteredX) * 0.08f
+                        filteredY += (cy - filteredY) * 0.08f
+                        targetOffsetX = filteredX
+                        targetOffsetY = filteredY
+                    }
+
+                    Sensor.TYPE_GRAVITY -> {
+                        val gx = event.values[0]
+                        val gy = event.values[1]
+                        val (rx, ry) = remapMotionAxes(gx, gy, rotation)
+                        val (cx, cy) = clampParallaxOffset(
+                            dx = (rx / 5.5f) * maxShiftPx,
+                            dy = -(ry / 5.5f) * maxShiftPx,
+                            maxPx = maxShiftPx
+                        )
+                        filteredX += (cx - filteredX) * 0.08f
+                        filteredY += (cy - filteredY) * 0.08f
+                        targetOffsetX = filteredX
+                        targetOffsetY = filteredY
+                    }
+
+                    Sensor.TYPE_ACCELEROMETER -> {
+                        // Strong low-pass filter strips raw accelerometer jitter on mid-range sensors (e.g. SM-A155F)
+                        val ax = event.values[0]
+                        val ay = event.values[1]
+                        val (rx, ry) = remapMotionAxes(ax, ay, rotation)
+                        val (cx, cy) = clampParallaxOffset(
+                            dx = (rx / 6.5f) * maxShiftPx,
+                            dy = -(ry / 6.5f) * maxShiftPx,
+                            maxPx = maxShiftPx
+                        )
+                        filteredX += (cx - filteredX) * 0.06f
+                        filteredY += (cy - filteredY) * 0.06f
+                        targetOffsetX = filteredX
+                        targetOffsetY = filteredY
+                    }
+
                     Sensor.TYPE_GYROSCOPE -> {
                         val dt = if (lastGyroTsNs == 0L) {
                             0f
@@ -176,40 +292,18 @@ private fun rememberMotionParallaxOffset(
                         }
                         lastGyroTsNs = event.timestamp
                         if (dt <= 0f) return
-
                         val (rx, ry) = remapMotionAxes(event.values[1], event.values[0], rotation)
-                        // Gentle recentering decay so drift never pins background to an edge
-                        gyroAccumX = (gyroAccumX + rx * dt * 1.15f) * 0.94f
-                        gyroAccumY = (gyroAccumY + ry * dt * 1.15f) * 0.94f
+                        gyroAccumX = (gyroAccumX + rx * dt * 0.75f) * 0.96f
+                        gyroAccumY = (gyroAccumY + ry * dt * 0.75f) * 0.96f
                         val (cx, cy) = clampParallaxOffset(
                             dx = gyroAccumX * maxShiftPx,
                             dy = gyroAccumY * maxShiftPx,
                             maxPx = maxShiftPx
                         )
-                        smoothX += (cx - smoothX) * 0.18f
-                        smoothY += (cy - smoothY) * 0.18f
-                        offsetX = smoothX
-                        offsetY = smoothY
-                    }
-
-                    Sensor.TYPE_ACCELEROMETER -> {
-                        // Use accelerometer directly if device has no gyroscope, capturing tilt & shake vibration
-                        val ax = event.values[0]
-                        val ay = event.values[1]
-                        gravityX += (ax - gravityX) * 0.10f
-                        gravityY += (ay - gravityY) * 0.10f
-                        val dynX = (ax - gravityX) * 0.65f + gravityX * 0.35f
-                        val dynY = (ay - gravityY) * 0.65f + gravityY * 0.35f
-                        val (rx, ry) = remapMotionAxes(dynX, dynY, rotation)
-                        val (cx, cy) = clampParallaxOffset(
-                            dx = (rx / 6.0f) * maxShiftPx,
-                            dy = -(ry / 6.0f) * maxShiftPx,
-                            maxPx = maxShiftPx
-                        )
-                        smoothX += (cx - smoothX) * 0.14f
-                        smoothY += (cy - smoothY) * 0.14f
-                        offsetX = smoothX
-                        offsetY = smoothY
+                        filteredX += (cx - filteredX) * 0.10f
+                        filteredY += (cy - filteredY) * 0.10f
+                        targetOffsetX = filteredX
+                        targetOffsetY = filteredY
                     }
                 }
             }
@@ -217,13 +311,17 @@ private fun rememberMotionParallaxOffset(
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
 
-        val activeSensor = gyro ?: accel
         var registered = false
 
         fun register() {
-            if (!registered && activeSensor != null) {
+            if (!registered) {
                 lastGyroTsNs = 0L
-                registered = sensorManager.registerListener(listener, activeSensor, SensorManager.SENSOR_DELAY_GAME)
+                hasBaseline = false
+                registered = sensorManager.registerListener(
+                    listener,
+                    activeSensor,
+                    SensorManager.SENSOR_DELAY_UI
+                )
             }
         }
 
@@ -252,7 +350,25 @@ private fun rememberMotionParallaxOffset(
         }
     }
 
-    return offsetX to offsetY
+    // Smooth critically damped spring removes remaining micro-jitter for silky flowing parallax
+    val smoothX by animateFloatAsState(
+        targetValue = if (enabled) targetOffsetX else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessVeryLow
+        ),
+        label = "parallax_offset_x"
+    )
+    val smoothY by animateFloatAsState(
+        targetValue = if (enabled) targetOffsetY else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessVeryLow
+        ),
+        label = "parallax_offset_y"
+    )
+
+    return smoothX to smoothY
 }
 
 /**
@@ -262,6 +378,19 @@ object MotionParallaxMath {
     fun detectPreferredSensorLabel(hasGyroscope: Boolean, hasAccelerometer: Boolean): String = when {
         hasGyroscope -> "GYROSCOPE"
         hasAccelerometer -> "ACCELEROMETER"
+        else -> "NONE"
+    }
+
+    fun detectPreferredMotionSensor(
+        hasRotationVector: Boolean,
+        hasGravity: Boolean,
+        hasAccelerometer: Boolean,
+        hasGyroscope: Boolean
+    ): String = when {
+        hasRotationVector -> "ROTATION_VECTOR"
+        hasGravity -> "GRAVITY"
+        hasAccelerometer -> "ACCELEROMETER"
+        hasGyroscope -> "GYROSCOPE"
         else -> "NONE"
     }
 }
@@ -278,7 +407,8 @@ fun clampParallaxOffset(dx: Float, dy: Float, maxPx: Float): Pair<Float, Float> 
     return dx.coerceIn(-limit, limit) to dy.coerceIn(-limit, limit)
 }
 
-private const val PARALLAX_OVERSCAN_SCALE = 1.08f
+private const val PARALLAX_OVERSCAN_SCALE = 1.09f
+private const val PARALLAX_MAX_SHIFT_DP = 16f
 
 private fun decodeSampledBitmap(path: String, maxDim: Int): Bitmap? {
     return runCatching {

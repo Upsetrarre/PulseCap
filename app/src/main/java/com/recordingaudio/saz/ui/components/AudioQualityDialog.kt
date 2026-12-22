@@ -37,6 +37,8 @@ fun AudioQualityDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = GlassDefaults.DialogFill,
+        shape = RoundedCornerShape(GlassDefaults.DialogCornerRadius),
         title = { Text("Audio Quality & Codec") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -54,13 +56,13 @@ fun AudioQualityDialog(
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                         } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            GlassDefaults.SmokedFillSubtle
                         },
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            color = if (selected) MaterialTheme.colorScheme.primary else GlassDefaults.Border
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -120,7 +122,7 @@ fun AudioQualityDialog(
                                     text = if (supported) {
                                         "Backend: ${cap?.backendName ?: "Available"}"
                                     } else {
-                                        "Unavailable: ${cap?.note ?: "Codec missing on device"}"
+                                        "Unavailable: ${cap.note}"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (supported) StatusEmerald else SignalCoral

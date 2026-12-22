@@ -11,6 +11,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,29 +21,23 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -52,12 +47,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -71,7 +72,13 @@ import java.util.Locale
 import com.recordingaudio.saz.ui.AppScreen
 import com.recordingaudio.saz.ui.MainViewModel
 import com.recordingaudio.saz.ui.components.AudioQualityDialog
+import com.recordingaudio.saz.ui.components.BackdropBlurState
+import com.recordingaudio.saz.ui.components.FloatingGlassBottomDock
+import com.recordingaudio.saz.ui.components.LocalBackdropBlurState
+import com.recordingaudio.saz.ui.components.LocalReducedMotion
 import com.recordingaudio.saz.ui.components.StudioBackground
+import com.recordingaudio.saz.ui.components.isSystemReducedMotionEnabled
+import com.recordingaudio.saz.ui.components.rememberSystemReducedMotion
 import com.recordingaudio.saz.ui.screens.AboutScreen
 import com.recordingaudio.saz.ui.screens.HomeScreen
 import com.recordingaudio.saz.ui.screens.LogsScreen
@@ -79,15 +86,40 @@ import com.recordingaudio.saz.ui.screens.PermissionsScreen
 import com.recordingaudio.saz.ui.screens.SavedAudioScreen
 import com.recordingaudio.saz.ui.screens.SettingsScreen
 import com.recordingaudio.saz.ui.theme.PulseCapTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
     private var startTriggerToken by mutableStateOf(0)
+    @Volatile private var isCustomBgReadyForSplash = false
+    @Volatile private var splashTimedOut = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+
+        // Hold splash briefly until initial DataStore settings (and custom background if any) are ready
+        splashScreen.setKeepOnScreenCondition {
+            !splashTimedOut && !(viewModel.isSettingsLoaded.value && isCustomBgReadyForSplash)
+        }
+
+        // Smooth fade-out exit animation (respects system reduced motion)
+        val reducedMotionAtLaunch = isSystemReducedMotionEnabled(this)
+        splashScreen.setOnExitAnimationListener { splashViewProvider ->
+            if (reducedMotionAtLaunch) {
+                splashViewProvider.remove()
+            } else {
+                splashViewProvider.view.animate()
+                    .alpha(0f)
+                    .setDuration(260L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .withEndAction { splashViewProvider.remove() }
+                    .start()
+            }
+        }
+
         enableEdgeToEdge()
         consumeStartTriggerIfPresent(intent)
 
@@ -95,7 +127,9 @@ class MainActivity : ComponentActivity() {
             PulseCapRoot(
                 activity = this,
                 viewModel = viewModel,
-                startTriggerToken = startTriggerToken
+                startTriggerToken = startTriggerToken,
+                onCustomBackgroundReady = { ready -> isCustomBgReadyForSplash = ready },
+                onSplashTimeoutElapsed = { splashTimedOut = true }
             )
         }
     }
@@ -122,9 +156,12 @@ class MainActivity : ComponentActivity() {
 private fun PulseCapRoot(
     activity: ComponentActivity,
     viewModel: MainViewModel,
-    startTriggerToken: Int
+    startTriggerToken: Int,
+    onCustomBackgroundReady: (Boolean) -> Unit,
+    onSplashTimeoutElapsed: () -> Unit
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val isSettingsLoaded by viewModel.isSettingsLoaded.collectAsStateWithLifecycle()
     val snapshot by viewModel.recordingSnapshot.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val recordings by viewModel.recordings.collectAsStateWithLifecycle()
@@ -136,6 +173,12 @@ private fun PulseCapRoot(
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val storageInfo by viewModel.storageInfo.collectAsStateWithLifecycle()
     val pendingCrash by viewModel.pendingCrashReport.collectAsStateWithLifecycle()
+
+    // Guarantee splash never stalls longer than 900ms even on slow storage
+    LaunchedEffect(Unit) {
+        delay(900L)
+        onSplashTimeoutElapsed()
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -391,79 +434,105 @@ private fun PulseCapRoot(
         localizedContext.resources.configuration
     }
 
+    val systemReducedMotion = rememberSystemReducedMotion()
+    val reducedMotion = systemReducedMotion || settings.animationPreset.reducedMotion
+
+    // Coordinated entrance transition after initial state loads (fade + subtle scale 0.96f -> 1.0f)
+    val launchProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    var bgReady by remember { mutableStateOf(false) }
+    LaunchedEffect(isSettingsLoaded, bgReady, reducedMotion) {
+        if (reducedMotion) {
+            launchProgress.snapTo(1f)
+        } else if (isSettingsLoaded && bgReady && launchProgress.value < 1f) {
+            launchProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+    LaunchedEffect(Unit) {
+        delay(950L)
+        if (launchProgress.value < 1f) {
+            launchProgress.animateTo(1f, tween(320, easing = FastOutSlowInEasing))
+        }
+    }
+
+    val backgroundLayer = rememberGraphicsLayer()
+    val contentLayer = rememberGraphicsLayer()
+    val backdropState = remember(
+        backgroundLayer,
+        contentLayer,
+        settings.lowPerformanceVisualizer,
+        reducedMotion
+    ) {
+        BackdropBlurState(
+            backgroundLayer = backgroundLayer,
+            contentLayer = contentLayer,
+            useRealTimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !settings.lowPerformanceVisualizer,
+            lowPerfMode = settings.lowPerformanceVisualizer,
+            reducedMotion = reducedMotion
+        )
+    }
+
     CompositionLocalProvider(
         LocalContext provides localizedContext,
-        LocalConfiguration provides localizedConfiguration
+        LocalConfiguration provides localizedConfiguration,
+        LocalReducedMotion provides reducedMotion,
+        LocalBackdropBlurState provides backdropState
     ) {
     PulseCapTheme(settings = settings) {
-        StudioBackground(settings = settings) {
+        StudioBackground(
+            settings = settings,
+            backgroundLayer = backgroundLayer,
+            reducedMotion = reducedMotion,
+            onCustomBackgroundReady = { ready ->
+                bgReady = ready
+                onCustomBackgroundReady(ready)
+            },
+            modifier = Modifier.onGloballyPositioned { coords ->
+                backdropState.rootOrigin = coords.positionInRoot()
+            }
+        ) {
             val showBottomNav = currentScreen == AppScreen.Home ||
                 currentScreen == AppScreen.SavedAudio ||
                 currentScreen == AppScreen.Settings
 
-            Scaffold(
-                containerColor = Color.Transparent,
-                contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                bottomBar = {
-                    if (showBottomNav) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                            modifier = Modifier.testTag("main_bottom_nav")
-                        ) {
-                            NavigationBarItem(
-                                selected = currentScreen == AppScreen.Home,
-                                onClick = { viewModel.navigateTo(AppScreen.Home) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (currentScreen == AppScreen.Home) Icons.Rounded.Home else Icons.Outlined.Home,
-                                        contentDescription = stringResource(R.string.nav_home)
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.nav_home)) },
-                                modifier = Modifier.testTag("nav_home")
-                            )
-                            NavigationBarItem(
-                                selected = currentScreen == AppScreen.SavedAudio,
-                                onClick = { viewModel.navigateTo(AppScreen.SavedAudio) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (currentScreen == AppScreen.SavedAudio) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic,
-                                        contentDescription = stringResource(R.string.nav_saved_audio)
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.nav_saved_audio)) },
-                                modifier = Modifier.testTag("nav_saved_audio")
-                            )
-                            NavigationBarItem(
-                                selected = currentScreen == AppScreen.Settings,
-                                onClick = { viewModel.navigateTo(AppScreen.Settings) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (currentScreen == AppScreen.Settings) Icons.Rounded.Settings else Icons.Outlined.Settings,
-                                        contentDescription = stringResource(R.string.nav_settings)
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.nav_settings)) },
-                                modifier = Modifier.testTag("nav_settings")
-                            )
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            ) { innerPadding ->
-                AnimatedContent(
-                    targetState = currentScreen,
-                    transitionSpec = {
-                        val ms = settings.animationPreset.transitionDurationMs
-                        fadeIn(tween(ms)) togetherWith fadeOut(tween(ms))
-                    },
-                    label = "screen_transition",
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Scrollable content recorded into contentLayer so the floating liquid-glass dock blurs it in real time
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
-                ) { screen ->
-                    when (screen) {
+                        .drawWithContent {
+                            contentLayer.record {
+                                this@drawWithContent.drawContent()
+                            }
+                            drawLayer(contentLayer)
+                        }
+                        .graphicsLayer {
+                            val p = launchProgress.value
+                            alpha = p
+                            val s = 0.96f + 0.04f * p
+                            scaleX = s
+                            scaleY = s
+                            translationY = (1f - p) * 12.dp.toPx()
+                        }
+                ) {
+                    AnimatedContent(
+                        targetState = currentScreen,
+                        transitionSpec = {
+                            val ms = if (reducedMotion) 0 else settings.animationPreset.transitionDurationMs
+                            fadeIn(tween(ms)) togetherWith fadeOut(tween(ms))
+                        },
+                        label = "screen_transition",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(
+                                    WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                                )
+                            )
+                    ) { screen ->
+                        when (screen) {
                         AppScreen.Home -> HomeScreen(
                             snapshot = snapshot,
                             settings = settings,
@@ -659,6 +728,34 @@ private fun PulseCapRoot(
                             onBack = { viewModel.navigateBack() }
                         )
                     }
+                }
+                }
+
+                // Snackbar positioned cleanly above the floating bottom dock
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = if (showBottomNav) 96.dp else 16.dp, start = 16.dp, end = 16.dp)
+                )
+
+                // Floating compact liquid-glass pill dock (overlay sibling of contentLayer so blur never recurses)
+                if (showBottomNav) {
+                    FloatingGlassBottomDock(
+                        currentScreen = currentScreen,
+                        onNavigate = { target -> viewModel.navigateTo(target) },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .graphicsLayer {
+                                val p = launchProgress.value
+                                alpha = p
+                                val s = 0.94f + 0.06f * p
+                                scaleX = s
+                                scaleY = s
+                                translationY = (1f - p) * 20.dp.toPx()
+                            }
+                    )
                 }
             }
 

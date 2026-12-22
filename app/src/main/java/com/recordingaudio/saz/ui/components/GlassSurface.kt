@@ -1,0 +1,324 @@
+package com.recordingaudio.saz.ui.components
+
+import android.content.Context
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.recordingaudio.saz.ui.theme.OnDarkPrimary
+
+/**
+ * Unified dark smoked-glassmorphism design tokens.
+ * Consistent across Home, Saved Audio, Settings, secondary screens, and dialogs.
+ */
+object GlassDefaults {
+    val SmokedFill = Color(0x730F141E)           // ~45% dark smoked glass over real-time blur
+    val SmokedFillFallback = Color(0xA80F141E)   // Higher opacity fallback (API < 31 / low-perf)
+    val SmokedFillSubtle = Color(0x52121826)     // Inner nested chip/row fill
+    val SmokedFillActive = Color(0x8C182438)     // Selected/active glass panel
+    val DockFill = Color(0x8A101520)             // ~54% deep liquid-glass capsule fill
+    val DockFillFallback = Color(0xD1101520)     // Opaque fallback for low-perf / API < 31
+    val DialogFill = Color(0xBA0F141E)           // Slightly denser smoked-glass for popups/dialogs
+
+    val Border = Color(0x2EFFFFFF)               // Subtle 1dp white glass rim
+    val DockBorder = Color(0x38FFFFFF)           // Slightly brighter capsule rim (~22% white)
+    val TopInnerHighlight = Color(0x38FFFFFF)    // Glossy inner top reflection
+    val BottomInnerRim = Color(0x16FFFFFF)       // Soft inner bottom glass reflection
+    val ActivePillFill = Color(0x2BFFFFFF)       // Liquid glass active tab pill
+    val ActivePillRim = Color(0x47FFFFFF)        // Inner top rim on active pill
+
+    val CardBlurRadius: Dp = 18.dp
+    val DockBlurRadius: Dp = 16.dp
+    val CardCornerRadius: Dp = 20.dp
+    val HeroCornerRadius: Dp = 24.dp
+    val DialogCornerRadius: Dp = 24.dp
+}
+
+/**
+ * Holds shared GPU GraphicsLayers recorded from the root background and scrollable
+ * content so cards and the floating dock can perform zero-recursion real-time blur.
+ */
+@Stable
+class BackdropBlurState(
+    val backgroundLayer: GraphicsLayer? = null,
+    val contentLayer: GraphicsLayer? = null,
+    val useRealTimeBlur: Boolean = false,
+    val lowPerfMode: Boolean = false,
+    val reducedMotion: Boolean = false
+) {
+    var rootOrigin by mutableStateOf(Offset.Zero)
+}
+
+val LocalBackdropBlurState = staticCompositionLocalOf { BackdropBlurState() }
+
+/**
+ * Tracks whether the app's reduced-motion setting or system animator duration scale
+ * has disabled/reduced motion.
+ */
+val LocalReducedMotion = compositionLocalOf { false }
+
+/**
+ * Reads Android's global animator duration scale so system "Remove animations" is respected.
+ */
+@Composable
+fun rememberSystemReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) { isSystemReducedMotionEnabled(context) }
+}
+
+fun isSystemReducedMotionEnabled(context: Context): Boolean {
+    return runCatching {
+        val scale = Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        )
+        scale <= 0.01f
+    }.getOrDefault(false)
+}
+
+/**
+ * Unified dark smoked-glassmorphism container with:
+ * - Optional real-time GPU RenderEffect blur (Android 12+ / API 31+) of the background layer
+ *   (and optionally the scrolling content layer for the floating dock)
+ * - Automatic higher-opacity frosted fallback on Android 11- or low-performance mode
+ * - Subtle 1dp white border, glossy inner top/bottom glass reflection, and soft shadow
+ */
+@Composable
+fun GlassContainer(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
+    fillColor: Color? = null,
+    borderColor: Color = GlassDefaults.Border,
+    borderWidth: Dp = 1.dp,
+    blurRadius: Dp = GlassDefaults.CardBlurRadius,
+    shadowElevation: Dp = 10.dp,
+    includeContentLayerInBlur: Boolean = false,
+    enableRealTimeBlur: Boolean = true,
+    showGlossHighlights: Boolean = true,
+    contentColor: Color = OnDarkPrimary,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val backdrop = LocalBackdropBlurState.current
+    val canBlur = enableRealTimeBlur &&
+        backdrop.useRealTimeBlur &&
+        !backdrop.lowPerfMode &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        backdrop.backgroundLayer != null
+
+    val resolvedFill = fillColor ?: if (canBlur) {
+        GlassDefaults.SmokedFill
+    } else {
+        GlassDefaults.SmokedFillFallback
+    }
+
+    var selfOrigin by remember { mutableStateOf(Offset.Zero) }
+
+    Box(
+        modifier = modifier
+            .then(
+                if (shadowElevation > 0.dp) {
+                    Modifier.shadow(
+                        elevation = shadowElevation,
+                        shape = shape,
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = 0.42f),
+                        spotColor = Color.Black.copy(alpha = 0.55f)
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .onGloballyPositioned { coords ->
+                selfOrigin = coords.positionInRoot()
+            }
+            .clip(shape)
+    ) {
+        // Real-time GPU backdrop blur layer (Android 12+ / API 31+)
+        if (canBlur) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            val r = blurRadius.toPx().coerceAtLeast(1f)
+                            renderEffect = RenderEffect
+                                .createBlurEffect(r, r, Shader.TileMode.CLAMP)
+                                .asComposeRenderEffect()
+                        }
+                    }
+                    .drawBehind {
+                        val dx = backdrop.rootOrigin.x - selfOrigin.x
+                        val dy = backdrop.rootOrigin.y - selfOrigin.y
+                        translate(left = dx, top = dy) {
+                            val bg = backdrop.backgroundLayer
+                            if (bg != null && bg.size.width > 0 && bg.size.height > 0) {
+                                drawLayer(bg)
+                            }
+                            if (includeContentLayerInBlur) {
+                                val fg = backdrop.contentLayer
+                                if (fg != null && fg.size.width > 0 && fg.size.height > 0) {
+                                    drawLayer(fg)
+                                }
+                            }
+                        }
+                    }
+            )
+        }
+
+        // Smoked-glass tint + glossy inner top/bottom rim + 1dp subtle white border
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(resolvedFill, shape)
+                .then(
+                    if (showGlossHighlights) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            // Soft top inner sheen
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color(0x1EFFFFFF),
+                                    0.28f to Color.Transparent,
+                                    0.82f to Color.Transparent,
+                                    1.0f to Color(0x0DFFFFFF)
+                                )
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+                .border(BorderStroke(borderWidth, borderColor), shape)
+        )
+
+        CompositionLocalProvider(LocalContentColor provides contentColor) {
+            content()
+        }
+    }
+}
+
+/**
+ * Convenience smoked-glass card matching the app's unified 18-20dp card styling.
+ */
+@Composable
+fun GlassCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
+    fillColor: Color? = null,
+    borderColor: Color = GlassDefaults.Border,
+    blurRadius: Dp = GlassDefaults.CardBlurRadius,
+    shadowElevation: Dp = 10.dp,
+    enableRealTimeBlur: Boolean = true,
+    content: @Composable BoxScope.() -> Unit
+) {
+    GlassContainer(
+        modifier = modifier,
+        shape = shape,
+        fillColor = fillColor,
+        borderColor = borderColor,
+        blurRadius = blurRadius,
+        shadowElevation = shadowElevation,
+        enableRealTimeBlur = enableRealTimeBlur,
+        content = content
+    )
+}
+
+/**
+ * Lightweight dark glass pill / nested inner panel (no nested RenderEffect blur
+ * to stay silky smooth on mid-range GPUs like SM-A155F).
+ */
+@Composable
+fun GlassSubtleBox(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(14.dp),
+    fillColor: Color = GlassDefaults.SmokedFillSubtle,
+    borderColor: Color = GlassDefaults.Border.copy(alpha = 0.16f),
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(fillColor, shape)
+            .border(BorderStroke(1.dp, borderColor), shape)
+    ) {
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+            content()
+        }
+    }
+}
+
+/**
+ * Helper to draw a glossy inner capsule highlight used by the floating dock.
+ */
+fun Modifier.liquidGlassRim(
+    topColor: Color = GlassDefaults.TopInnerHighlight,
+    bottomColor: Color = GlassDefaults.BottomInnerRim
+): Modifier = drawBehind {
+    val radius = size.height / 2f
+    val inset = 1.dp.toPx()
+    val strokeW = 1.1.dp.toPx()
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            0f to topColor,
+            0.35f to Color.Transparent,
+            0.70f to Color.Transparent,
+            1f to bottomColor
+        ),
+        topLeft = Offset(inset, inset),
+        size = Size(
+            (size.width - inset * 2f).coerceAtLeast(0f),
+            (size.height - inset * 2f).coerceAtLeast(0f)
+        ),
+        cornerRadius = CornerRadius(radius, radius),
+        style = Stroke(width = strokeW)
+    )
+}
+
+@Immutable
+data class GlassLaunchMotion(
+    val alpha: Float = 1f,
+    val scale: Float = 1f,
+    val translationYPx: Float = 0f
+)

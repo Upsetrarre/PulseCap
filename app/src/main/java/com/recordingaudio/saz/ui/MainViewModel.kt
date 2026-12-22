@@ -53,11 +53,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val recordingSnapshot: StateFlow<RecordingSnapshot> = AudioRecordingService.snapshot
     val playbackState: StateFlow<PlaybackState> = app.playbackManager.state
 
-    val settings: StateFlow<UserSettings> = app.settingsRepository.settings.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = UserSettings()
-    )
+    private val _isSettingsLoaded = MutableStateFlow(false)
+    val isSettingsLoaded: StateFlow<Boolean> = _isSettingsLoaded.asStateFlow()
+
+    val settings: StateFlow<UserSettings> = app.settingsRepository.settings
+        .let { flow ->
+            kotlinx.coroutines.flow.flow {
+                flow.collect { value ->
+                    if (!_isSettingsLoaded.value) _isSettingsLoaded.value = true
+                    emit(value)
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = UserSettings()
+        )
 
     val recordings: StateFlow<List<RecordingEntity>> = app.recordingRepository.recordings.stateIn(
         scope = viewModelScope,
