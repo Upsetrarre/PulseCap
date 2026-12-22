@@ -48,7 +48,10 @@ import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.BoxColorPreset
 import com.recordingaudio.saz.model.UpdateCheckResult
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
+import com.recordingaudio.saz.ui.theme.MAX_BOX_BRIGHTNESS
+import com.recordingaudio.saz.ui.theme.MIN_BOX_BRIGHTNESS
 import com.recordingaudio.saz.ui.theme.StatusEmerald
+import com.recordingaudio.saz.ui.theme.resolveBoxSurface
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -118,11 +121,27 @@ fun LanguageSettingsCard(
 fun BoxStyleSettingsCard(
     selectedPreset: BoxColorPreset,
     brightness: Float,
+    isCustomBackground: Boolean = false,
+    hasPendingChanges: Boolean = false,
     onSelectPreset: (BoxColorPreset) -> Unit,
     onBrightnessChange: (Float) -> Unit,
+    onApply: () -> Unit = {},
+    onCancel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val iconSize = (22f * LocalAppScaling.current.appIconScale).dp
+    val clampedBrightness = brightness.coerceIn(MIN_BOX_BRIGHTNESS, MAX_BOX_BRIGHTNESS)
+    val previewPalette = resolveBoxSurface(
+        baseSurface = MaterialTheme.colorScheme.surface,
+        baseSurfaceHigh = MaterialTheme.colorScheme.surfaceVariant,
+        baseOnSurface = MaterialTheme.colorScheme.onSurface,
+        baseOnSecondary = MaterialTheme.colorScheme.onSurfaceVariant,
+        baseOutline = MaterialTheme.colorScheme.outlineVariant,
+        preset = selectedPreset,
+        brightness = clampedBrightness,
+        isCustomBackground = isCustomBackground
+    )
+
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -161,27 +180,27 @@ fun BoxStyleSettingsCard(
                 }
             }
 
-            // Live mini preview box
+            // Live mini preview box reflecting the PENDING preset & brightness (1%–100%)
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                color = previewPalette.surface,
+                border = BorderStroke(1.dp, previewPalette.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
                         text = stringResource(R.string.settings_box_preview),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = previewPalette.onSurface
                     )
                     Text(
-                        text = "${selectedPreset.label} · ${(brightness * 100f).roundToInt()}%",
+                        text = "${selectedPreset.label} · ${(clampedBrightness * 100f).roundToInt()}%",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -230,19 +249,50 @@ fun BoxStyleSettingsCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${(brightness * 100f).roundToInt()}%",
+                    text = "${(clampedBrightness * 100f).roundToInt()}%",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
             Slider(
-                value = brightness.coerceIn(0.20f, 1.0f),
-                onValueChange = { onBrightnessChange(it.coerceIn(0.20f, 1.0f)) },
-                valueRange = 0.20f..1.0f,
+                value = clampedBrightness,
+                onValueChange = { onBrightnessChange(it.coerceIn(MIN_BOX_BRIGHTNESS, MAX_BOX_BRIGHTNESS)) },
+                valueRange = MIN_BOX_BRIGHTNESS..MAX_BOX_BRIGHTNESS,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("box_brightness_slider")
             )
+
+            if (hasPendingChanges) {
+                Text(
+                    text = stringResource(R.string.settings_appearance_pending),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onCancel,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cancel_box_style_button")
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = onApply,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("apply_box_style_done_button")
+                    ) {
+                        Text(stringResource(R.string.action_done))
+                    }
+                }
+            }
         }
     }
 }

@@ -21,8 +21,8 @@ import kotlin.math.max
  *
  * - Strictly uses MediaProjection + AudioPlaybackCaptureConfiguration (API 29+)
  * - NEVER falls back to microphone input
- * - Uses 400ms ring buffer (max of 4x minBufSize or 400ms PCM) to prevent background starvation
- * - Uses READ_NON_BLOCKING for responsive Pause/Resume/Stop and accurate NO_DATA detection
+ * - Uses 800ms ring buffer (max of 6x minBufSize or 800ms PCM) to prevent starvation under heavy apps
+ * - Supports READ_BLOCKING on a dedicated THREAD_PRIORITY_URGENT_AUDIO reader thread
  * - Exposes real AudioRecord.state & AudioRecord.recordingState diagnostics
  */
 class AudioCaptureManager(
@@ -114,9 +114,9 @@ class AudioCaptureManager(
             )
         }
 
-        // 400ms ring buffer prevents stalls/overruns while running in background
+        // 800ms ring buffer prevents stalls/overruns even when heavy audio apps (e.g. djay) run concurrently
         val bytesPerSecond = preset.sampleRate * preset.channels * 2
-        val targetBufferBytes = max(minBuf * 4, (bytesPerSecond * 2) / 5)
+        val targetBufferBytes = max(minBuf * 6, (bytesPerSecond * 4) / 5)
         // Align to frame boundary
         val frameSize = preset.channels * 2
         val alignedBufferBytes = (targetBufferBytes / frameSize) * frameSize
@@ -174,6 +174,15 @@ class AudioCaptureManager(
     fun readNonBlocking(buffer: ShortArray): Int {
         val record = audioRecord ?: return AudioRecord.ERROR_INVALID_OPERATION
         return record.read(buffer, 0, buffer.size, AudioRecord.READ_NON_BLOCKING)
+    }
+
+    /**
+     * Blocking read intended strictly for a dedicated urgent-audio reader thread.
+     * Eliminates polling sleep jitter and wake-up gaps that cause audible skips.
+     */
+    fun readBlocking(buffer: ShortArray): Int {
+        val record = audioRecord ?: return AudioRecord.ERROR_INVALID_OPERATION
+        return record.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
     }
 
     fun stop() {

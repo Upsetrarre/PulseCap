@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -133,6 +134,21 @@ fun SettingsScreen(
         abs(pendingFontScale - settings.fontScale) > 0.005f ||
         abs(pendingUiScale - settings.uiElementScale) > 0.005f
 
+    // Staged background blur & box color/brightness — applied ONLY on Done / Selesai
+    var pendingBlurPercent by remember(settings.backgroundBlurPercent) {
+        mutableIntStateOf(settings.backgroundBlurPercent)
+    }
+    val hasPendingBlurChanges = pendingBlurPercent != settings.backgroundBlurPercent
+
+    var pendingBoxColorPreset by remember(settings.boxColorPreset) {
+        mutableStateOf(settings.boxColorPreset)
+    }
+    var pendingBoxBrightness by remember(settings.boxBrightness) {
+        mutableFloatStateOf(settings.boxBrightness)
+    }
+    val hasPendingBoxStyleChanges = pendingBoxColorPreset != settings.boxColorPreset ||
+        abs(pendingBoxBrightness - settings.boxBrightness) > 0.005f
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -152,23 +168,13 @@ fun SettingsScreen(
             // Top bar
             item(key = "topbar") {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("settings_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back),
-                            tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(appIconSize)
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
                     Text(
-                        text = "Settings",
+                        text = stringResource(R.string.settings_title),
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground
                     )
@@ -255,7 +261,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    // Background Blur Slider (active when custom image is selected)
+                    // Background Blur Slider (staged safely until Done / Selesai; active only on custom image)
                     if (settings.backgroundTemplate == BackgroundTemplate.CUSTOM && settings.customBackgroundPath != null) {
                         Spacer(Modifier.height(10.dp))
                         Row(
@@ -268,24 +274,61 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "${settings.backgroundBlurPercent}%",
+                                text = "$pendingBlurPercent%",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
                         Slider(
-                            value = settings.backgroundBlurPercent.toFloat(),
-                            onValueChange = { onBlurChange(it.roundToInt()) },
+                            value = pendingBlurPercent.toFloat(),
+                            onValueChange = { pendingBlurPercent = it.roundToInt().coerceIn(0, 100) },
                             valueRange = 0f..100f,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("background_blur_slider")
                         )
                         Text(
+                            text = stringResource(R.string.motion_bg_active_hint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
                             text = "Applies to the background image only. Foreground text, icons, and controls remain sharp.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (hasPendingBlurChanges) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(R.string.settings_appearance_pending),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { pendingBlurPercent = settings.backgroundBlurPercent },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("cancel_blur_button")
+                                ) {
+                                    Text(stringResource(R.string.action_cancel))
+                                }
+                                Button(
+                                    onClick = { onBlurChange(pendingBlurPercent) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("apply_blur_done_button")
+                                ) {
+                                    Text(stringResource(R.string.action_done))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -298,13 +341,24 @@ fun SettingsScreen(
                 )
             }
 
-            // Box Color & Brightness
+            // Box Color & Brightness (1%–100%, staged until Done / Selesai)
             item(key = "box_style") {
                 BoxStyleSettingsCard(
-                    selectedPreset = settings.boxColorPreset,
-                    brightness = settings.boxBrightness,
-                    onSelectPreset = onSelectBoxColorPreset,
-                    onBrightnessChange = onBoxBrightnessChange
+                    selectedPreset = pendingBoxColorPreset,
+                    brightness = pendingBoxBrightness,
+                    isCustomBackground = settings.backgroundTemplate == BackgroundTemplate.CUSTOM &&
+                        settings.customBackgroundPath != null,
+                    hasPendingChanges = hasPendingBoxStyleChanges,
+                    onSelectPreset = { pendingBoxColorPreset = it },
+                    onBrightnessChange = { pendingBoxBrightness = it },
+                    onApply = {
+                        onSelectBoxColorPreset(pendingBoxColorPreset)
+                        onBoxBrightnessChange(pendingBoxBrightness)
+                    },
+                    onCancel = {
+                        pendingBoxColorPreset = settings.boxColorPreset
+                        pendingBoxBrightness = settings.boxBrightness
+                    }
                 )
             }
 

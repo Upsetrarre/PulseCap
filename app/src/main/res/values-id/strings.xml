@@ -97,4 +97,15 @@
     <string name="storage_full_error">Penyimpanan tidak cukup (sisa %1$s, butuh minimal 50 MB).</string>
     <string name="no_capturable_audio_detected">No capturable audio detected. Aplikasi sumber mungkin melarang AudioPlaybackCapture atau audio sedang dijeda.</string>
     <string name="idle_auto_stop_hint">Mati otomatis dalam %1$s</string>
+
+    <string name="nav_home">Beranda</string>
+    <string name="nav_saved_audio">Audio Tersimpan</string>
+    <string name="nav_settings">Pengaturan</string>
+    <string name="saved_audio_title">Audio Tersimpan</string>
+    <string name="saved_audio_count">%1$d tersimpan</string>
+    <string name="saved_audio_empty_title">Belum ada rekaman tersimpan</string>
+    <string name="saved_audio_empty_desc">Buka Beranda lalu ketuk Mulai Rekam Internal untuk merekam audio dari aplikasi yang mengizinkan AudioPlaybackCapture.</string>
+    <string name="settings_appearance_pending">Perubahan belum diterapkan — ketuk Selesai</string>
+    <string name="settings_appearance_applied">Tampilan diperbarui</string>
+    <string name="motion_bg_active_hint">Latar bergerak aktif (mengikuti giroskop/akselerometer perangkat, khusus gambar impor).</string>
 </resources>

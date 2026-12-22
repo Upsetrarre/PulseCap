@@ -28,9 +28,21 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -44,6 +56,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -62,6 +76,7 @@ import com.recordingaudio.saz.ui.screens.AboutScreen
 import com.recordingaudio.saz.ui.screens.HomeScreen
 import com.recordingaudio.saz.ui.screens.LogsScreen
 import com.recordingaudio.saz.ui.screens.PermissionsScreen
+import com.recordingaudio.saz.ui.screens.SavedAudioScreen
 import com.recordingaudio.saz.ui.screens.SettingsScreen
 import com.recordingaudio.saz.ui.theme.PulseCapTheme
 import kotlinx.coroutines.launch
@@ -382,10 +397,59 @@ private fun PulseCapRoot(
     ) {
     PulseCapTheme(settings = settings) {
         StudioBackground(settings = settings) {
+            val showBottomNav = currentScreen == AppScreen.Home ||
+                currentScreen == AppScreen.SavedAudio ||
+                currentScreen == AppScreen.Settings
+
             Scaffold(
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets.safeDrawing,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
+                bottomBar = {
+                    if (showBottomNav) {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            modifier = Modifier.testTag("main_bottom_nav")
+                        ) {
+                            NavigationBarItem(
+                                selected = currentScreen == AppScreen.Home,
+                                onClick = { viewModel.navigateTo(AppScreen.Home) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (currentScreen == AppScreen.Home) Icons.Rounded.Home else Icons.Outlined.Home,
+                                        contentDescription = stringResource(R.string.nav_home)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.nav_home)) },
+                                modifier = Modifier.testTag("nav_home")
+                            )
+                            NavigationBarItem(
+                                selected = currentScreen == AppScreen.SavedAudio,
+                                onClick = { viewModel.navigateTo(AppScreen.SavedAudio) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (currentScreen == AppScreen.SavedAudio) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic,
+                                        contentDescription = stringResource(R.string.nav_saved_audio)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.nav_saved_audio)) },
+                                modifier = Modifier.testTag("nav_saved_audio")
+                            )
+                            NavigationBarItem(
+                                selected = currentScreen == AppScreen.Settings,
+                                onClick = { viewModel.navigateTo(AppScreen.Settings) },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (currentScreen == AppScreen.Settings) Icons.Rounded.Settings else Icons.Outlined.Settings,
+                                        contentDescription = stringResource(R.string.nav_settings)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.nav_settings)) },
+                                modifier = Modifier.testTag("nav_settings")
+                            )
+                        }
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             ) { innerPadding ->
                 AnimatedContent(
@@ -402,35 +466,12 @@ private fun PulseCapRoot(
                     when (screen) {
                         AppScreen.Home -> HomeScreen(
                             snapshot = snapshot,
-                            playbackState = playbackState,
                             settings = settings,
-                            recordings = recordings,
-                            recordingFolder = viewModel.recordingFolderDisplay,
-                            isFileAccessible = { viewModel.isFileAccessible(it) },
                             onStartRequested = { requestStartCapture() },
                             onPause = { viewModel.pauseRecording() },
                             onResume = { viewModel.resumeRecording() },
                             onStop = { viewModel.stopRecording() },
                             onDismissBanner = { viewModel.dismissRecordingBanner() },
-                            onTogglePlayPause = { viewModel.togglePlayPause(it) },
-                            onSeekPlayback = { viewModel.seekPlayback(it) },
-                            onStopPlayback = { viewModel.stopPlayback() },
-                            onRename = { rec, newName -> viewModel.renameRecording(rec, newName) },
-                            onShare = { rec ->
-                                runCatching {
-                                    activity.startActivity(
-                                        Intent.createChooser(viewModel.createShareIntent(rec), "Share ${rec.fileName}")
-                                    )
-                                }.onFailure { err ->
-                                    scope.launch { snackbarHostState.showSnackbar("Share failed: ${err.message}") }
-                                }
-                            },
-                            onExport = { rec ->
-                                pendingExportRecording = rec
-                                exportRecordingLauncher.launch(rec.fileName)
-                            },
-                            onDelete = { viewModel.deleteRecording(it) },
-                            onOpenSettings = { viewModel.navigateTo(AppScreen.Settings) },
                             onOpenLogs = { viewModel.navigateTo(AppScreen.Logs) },
                             onOpenQualityDialog = { showQualityDialog = true },
                             onToggleFloatingWaveform = {
@@ -451,6 +492,32 @@ private fun PulseCapRoot(
                             hasPendingCrash = !pendingCrash.isNullOrBlank(),
                             onOpenBugReport = { viewModel.navigateTo(AppScreen.Logs) },
                             onDismissCrash = { viewModel.dismissPendingCrash() }
+                        )
+
+                        AppScreen.SavedAudio -> SavedAudioScreen(
+                            recordings = recordings,
+                            playbackState = playbackState,
+                            recordingFolder = viewModel.recordingFolderDisplay,
+                            isFileAccessible = { viewModel.isFileAccessible(it) },
+                            onBack = { viewModel.navigateTo(AppScreen.Home) },
+                            onTogglePlayPause = { viewModel.togglePlayPause(it) },
+                            onSeekPlayback = { viewModel.seekPlayback(it) },
+                            onStopPlayback = { viewModel.stopPlayback() },
+                            onRename = { rec, newName -> viewModel.renameRecording(rec, newName) },
+                            onShare = { rec ->
+                                runCatching {
+                                    activity.startActivity(
+                                        Intent.createChooser(viewModel.createShareIntent(rec), "Share ${rec.fileName}")
+                                    )
+                                }.onFailure { err ->
+                                    scope.launch { snackbarHostState.showSnackbar("Share failed: ${err.message}") }
+                                }
+                            },
+                            onExport = { rec ->
+                                pendingExportRecording = rec
+                                exportRecordingLauncher.launch(rec.fileName)
+                            },
+                            onDelete = { viewModel.deleteRecording(it) }
                         )
 
                         AppScreen.Settings -> SettingsScreen(

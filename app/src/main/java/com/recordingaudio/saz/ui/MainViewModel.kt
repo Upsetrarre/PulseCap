@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 
 sealed interface AppScreen {
     data object Home : AppScreen
+    data object SavedAudio : AppScreen
     data object Settings : AppScreen
     data object Permissions : AppScreen
     data object Logs : AppScreen
@@ -140,9 +141,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigateBack() {
         _currentScreen.value = when (_currentScreen.value) {
-            AppScreen.Permissions -> AppScreen.Settings
+            AppScreen.Permissions, AppScreen.Logs, AppScreen.About -> AppScreen.Settings
+            AppScreen.SavedAudio, AppScreen.Settings -> AppScreen.Home
             AppScreen.Home -> AppScreen.Home
-            else -> AppScreen.Home
         }
     }
 

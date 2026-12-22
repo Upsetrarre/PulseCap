@@ -98,7 +98,7 @@ class SettingsRepository(private val context: Context) {
                 customBackgroundPath = validBgPath,
                 backgroundBlurPercent = (prefs[Keys.BACKGROUND_BLUR] ?: 25).coerceIn(0, 100),
                 boxColorPreset = enumOrDefault(prefs[Keys.BOX_COLOR_PRESET], BoxColorPreset.DEFAULT),
-                boxBrightness = (prefs[Keys.BOX_BRIGHTNESS] ?: 0.85f).coerceIn(0.20f, 1.0f),
+                boxBrightness = (prefs[Keys.BOX_BRIGHTNESS] ?: 0.85f).coerceIn(0.01f, 1.0f),
                 language = enumOrDefault(prefs[Keys.APP_LANGUAGE], AppLanguage.SYSTEM),
                 animationPreset = enumOrDefault(prefs[Keys.ANIMATION_PRESET], AnimationPreset.BETTER),
                 audioQualityPreset = enumOrDefault(prefs[Keys.AUDIO_QUALITY], AudioQualityPreset.LOSSLESS),
@@ -284,7 +284,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setBoxBrightness(brightness: Float) {
-        context.pulseCapDataStore.edit { it[Keys.BOX_BRIGHTNESS] = brightness.coerceIn(0.20f, 1.0f) }
+        context.pulseCapDataStore.edit { it[Keys.BOX_BRIGHTNESS] = brightness.coerceIn(0.01f, 1.0f) }
     }
 
     suspend fun setAutoCheckUpdates(enabled: Boolean) {

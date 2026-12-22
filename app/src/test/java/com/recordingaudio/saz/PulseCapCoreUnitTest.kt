@@ -22,7 +22,13 @@ import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.model.WaveformScrollDirection
 import com.recordingaudio.saz.overlay.FloatingControlManager
 import com.recordingaudio.saz.storage.RecordingFileManager
+import android.view.Surface
 import com.recordingaudio.saz.ui.components.MainWaveformDefaults
+import com.recordingaudio.saz.ui.components.MotionParallaxMath
+import com.recordingaudio.saz.ui.components.clampParallaxOffset
+import com.recordingaudio.saz.ui.components.remapMotionAxes
+import com.recordingaudio.saz.ui.theme.MAX_BOX_BRIGHTNESS
+import com.recordingaudio.saz.ui.theme.MIN_BOX_BRIGHTNESS
 import com.recordingaudio.saz.update.UpdateChecker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -787,5 +793,64 @@ class PulseCapCoreUnitTest {
         val full = StorageInfo(availableBytes = 10L * 1024L * 1024L, totalBytes = 64L * 1024L * 1024L * 1024L)
         assertTrue(full.isLow)
         assertTrue(full.isCritical)
+    }
+
+    @Test
+    fun pureFlacWriter_crcTablesMatchReferenceBitwiseImplementation() {
+        val sample = byteArrayOf(
+            0xFF.toByte(), 0xF8.toByte(), 0x3A, 0x18, 0x00, 0x12, 0x34, 0x7F, 0x80.toByte(), 0xAB.toByte()
+        )
+        fun refCrc8(data: ByteArray, offset: Int, len: Int): Int {
+            var crc = 0
+            for (i in offset until offset + len) {
+                crc = crc xor (data[i].toInt() and 0xFF)
+                repeat(8) {
+                    crc = if ((crc and 0x80) != 0) ((crc shl 1) xor 0x07) and 0xFF else (crc shl 1) and 0xFF
+                }
+            }
+            return crc and 0xFF
+        }
+        fun refCrc16(data: ByteArray, offset: Int, len: Int): Int {
+            var crc = 0
+            for (i in offset until offset + len) {
+                crc = crc xor ((data[i].toInt() and 0xFF) shl 8)
+                repeat(8) {
+                    crc = if ((crc and 0x8000) != 0) ((crc shl 1) xor 0x8005) and 0xFFFF else (crc shl 1) and 0xFFFF
+                }
+            }
+            return crc and 0xFFFF
+        }
+        assertEquals(refCrc8(sample, 0, sample.size), PureFlacWriter.crc8(sample))
+        assertEquals(refCrc8(sample, 2, 5), PureFlacWriter.crc8(sample, 2, 5))
+        assertEquals(refCrc16(sample, 0, sample.size), PureFlacWriter.crc16(sample))
+        assertEquals(refCrc16(sample, 1, 6), PureFlacWriter.crc16(sample, 1, 6))
+    }
+
+    @Test
+    fun boxBrightnessBounds_supportOnePercentToHundredPercent() {
+        assertEquals(0.01f, MIN_BOX_BRIGHTNESS, 0.0001f)
+        assertEquals(1.0f, MAX_BOX_BRIGHTNESS, 0.0001f)
+    }
+
+    @Test
+    fun motionParallax_remapsAllRotationsClampsAndDetectsSensor() {
+        assertEquals(2f to 3f, remapMotionAxes(2f, 3f, Surface.ROTATION_0))
+        assertEquals(-3f to 2f, remapMotionAxes(2f, 3f, Surface.ROTATION_90))
+        assertEquals(-2f to -3f, remapMotionAxes(2f, 3f, Surface.ROTATION_180))
+        assertEquals(3f to -2f, remapMotionAxes(2f, 3f, Surface.ROTATION_270))
+
+        assertEquals(18f to -18f, clampParallaxOffset(50f, -99f, 18f))
+        assertEquals(4f to -5f, clampParallaxOffset(4f, -5f, 18f))
+
+        assertEquals("GYROSCOPE", MotionParallaxMath.detectPreferredSensorLabel(true, true))
+        assertEquals("ACCELEROMETER", MotionParallaxMath.detectPreferredSensorLabel(false, true))
+        assertEquals("NONE", MotionParallaxMath.detectPreferredSensorLabel(false, false))
+    }
+
+    @Test
+    fun captureDiagnostics_tracksDroppedEncoderChunks() {
+        val diag = CaptureDiagnostics()
+        assertEquals(0L, diag.droppedEncoderChunks)
+        assertEquals(3L, diag.copy(droppedEncoderChunks = 3L).droppedEncoderChunks)
     }
 }

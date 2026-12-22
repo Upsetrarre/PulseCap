@@ -97,4 +97,15 @@
     <string name="storage_full_error">Insufficient storage space (%1$s free, need at least 50 MB).</string>
     <string name="no_capturable_audio_detected">No capturable audio detected. Source app may disallow AudioPlaybackCapture or playback is paused.</string>
     <string name="idle_auto_stop_hint">Auto-stop in %1$s</string>
+
+    <string name="nav_home">Home</string>
+    <string name="nav_saved_audio">Saved Audio</string>
+    <string name="nav_settings">Settings</string>
+    <string name="saved_audio_title">Saved Audio</string>
+    <string name="saved_audio_count">%1$d saved</string>
+    <string name="saved_audio_empty_title">No saved recordings yet</string>
+    <string name="saved_audio_empty_desc">Go to Home and tap Start Internal Recording to capture playback audio from apps that permit AudioPlaybackCapture.</string>
+    <string name="settings_appearance_pending">Pending changes — tap Done to apply</string>
+    <string name="settings_appearance_applied">Appearance updated</string>
+    <string name="motion_bg_active_hint">Motion parallax active (follows device gyroscope/accelerometer on imported images only).</string>
 </resources>

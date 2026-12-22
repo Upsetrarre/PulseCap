@@ -395,6 +395,7 @@ class OpusStreamEncoder(
     private var muxerStarted = false
     private var totalFrames = 0L
     private val bufferInfo = MediaCodec.BufferInfo()
+    private var pcmBytesBuf = ByteArray(8192)
 
     @Volatile
     override var inputBytes: Long = 0L
@@ -432,21 +433,25 @@ class OpusStreamEncoder(
     override fun writePcm(samples: ShortArray, sampleCount: Int) {
         val encoder = codec ?: return
         if (sampleCount <= 0) return
-        val bytes = ByteArray(sampleCount * 2)
+        val totalBytes = sampleCount * 2
+        if (pcmBytesBuf.size < totalBytes) {
+            pcmBytesBuf = ByteArray(totalBytes)
+        }
+        val bytes = pcmBytesBuf
         for (i in 0 until sampleCount) {
             val s = samples[i].toInt()
             bytes[i * 2] = (s and 0xFF).toByte()
             bytes[i * 2 + 1] = ((s ushr 8) and 0xFF).toByte()
         }
-        inputBytes += bytes.size.toLong()
+        inputBytes += totalBytes.toLong()
 
         var offset = 0
-        while (offset < bytes.size) {
+        while (offset < totalBytes) {
             val inputIdx = encoder.dequeueInputBuffer(10_000L)
             if (inputIdx >= 0) {
                 val inputBuf = encoder.getInputBuffer(inputIdx) ?: break
                 inputBuf.clear()
-                val chunk = minOf(inputBuf.remaining(), bytes.size - offset)
+                val chunk = minOf(inputBuf.remaining(), totalBytes - offset)
                 inputBuf.put(bytes, offset, chunk)
                 val framesInChunk = chunk / (channels * 2)
                 val ptsUs = (totalFrames * 1_000_000L) / sampleRate

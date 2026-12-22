@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Process
 import com.recordingaudio.saz.PulseCapApplication
 import com.recordingaudio.saz.audio.AudioEncoderManager
 import com.recordingaudio.saz.audio.AudioSignalAnalyzer
@@ -30,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,8 +41,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground audio capture & recording service with decoupled lifecycles:
@@ -61,11 +68,20 @@ class AudioRecordingService : Service() {
     private val encoderLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private class PcmChunk(val samples: ShortArray, var count: Int)
+
     private var mediaProjection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
-    private var captureJob: Job? = null
+    private var captureThread: Thread? = null
+    private var encoderThread: Thread? = null
+    private var analyzerJob: Job? = null
+    private var watchdogJob: Job? = null
     private var timerJob: Job? = null
     private var analyzer: AudioSignalAnalyzer? = null
+
+    private val encoderQueue = LinkedBlockingQueue<PcmChunk>(ENCODER_QUEUE_CAPACITY)
+    private val chunkPool = ArrayBlockingQueue<PcmChunk>(ENCODER_QUEUE_CAPACITY + 16)
+    @Volatile private var analyzerChannel: Channel<PcmChunk>? = null
 
     @Volatile private var activeEncoder: AudioStreamEncoder? = null
     private var tempFile: File? = null
@@ -82,16 +98,20 @@ class AudioRecordingService : Service() {
     private var lowPerfVisualizer: Boolean = false
 
     // Live cumulative capture telemetry (across the active capture session)
-    @Volatile private var totalPcmSamples: Long = 0L
-    @Volatile private var totalCapturedBytes: Long = 0L
-    @Volatile private var zeroFilledBuffers: Long = 0L
-    @Volatile private var nonSilentBuffers: Long = 0L
+    private val totalPcmSamples = AtomicLong(0L)
+    private val totalCapturedBytes = AtomicLong(0L)
+    private val zeroFilledBuffers = AtomicLong(0L)
+    private val nonSilentBuffers = AtomicLong(0L)
+    private val droppedEncoderChunks = AtomicLong(0L)
+    @Volatile private var lastDataReceivedMs: Long = 0L
     @Volatile private var lastErrorMessage: String? = null
     @Volatile private var lastErrorTsMs: Long? = null
 
     // Per-recording counters (reset on each Start Recording)
-    @Volatile private var recordingPcmSamples: Long = 0L
-    @Volatile private var recordingNonSilentBuffers: Long = 0L
+    private val recordingPcmSamples = AtomicLong(0L)
+    private val recordingNonSilentBuffers = AtomicLong(0L)
+    @Volatile private var latestEncInputBytes: Long = 0L
+    @Volatile private var latestEncOutputBytes: Long = 0L
 
     // Idle auto-stop tracking (5-minute timeout when preview is active without audio or app activity)
     @Volatile private var lastActivityMs: Long = System.currentTimeMillis()
@@ -102,7 +122,7 @@ class AudioRecordingService : Service() {
     @Volatile private var isServiceDestroyed: Boolean = false
 
     private val hasLiveCaptureSession: Boolean
-        get() = mediaProjection != null && app.captureManager.isInitialized && captureJob?.isActive == true
+        get() = mediaProjection != null && app.captureManager.isInitialized && captureThread?.isAlive == true
 
     override fun onCreate() {
         super.onCreate()
@@ -337,10 +357,14 @@ class AudioRecordingService : Service() {
                 isRecordingPaused.set(false)
                 isRecordingFeedingEncoder.set(false)
                 silentFrameStreak = 0
-                totalPcmSamples = 0L
-                totalCapturedBytes = 0L
-                zeroFilledBuffers = 0L
-                nonSilentBuffers = 0L
+                totalPcmSamples.set(0L)
+                totalCapturedBytes.set(0L)
+                zeroFilledBuffers.set(0L)
+                nonSilentBuffers.set(0L)
+                droppedEncoderChunks.set(0L)
+                latestEncInputBytes = 0L
+                latestEncOutputBytes = 0L
+                lastDataReceivedMs = System.currentTimeMillis()
                 lastActivityMs = System.currentTimeMillis()
                 lastAudioSignalMs = 0L
                 lastErrorMessage = null
@@ -501,11 +525,15 @@ class AudioRecordingService : Service() {
         val chosenPreset = presetOverride ?: settings.audioQualityPreset
         activePreset = chosenPreset
         accumulatedDurationMs = 0L
-        recordingPcmSamples = 0L
-        recordingNonSilentBuffers = 0L
+        recordingPcmSamples.set(0L)
+        recordingNonSilentBuffers.set(0L)
+        droppedEncoderChunks.set(0L)
+        latestEncInputBytes = 0L
+        latestEncOutputBytes = 0L
         silentFrameStreak = 0
         lastActivityMs = System.currentTimeMillis()
         isRecordingPaused.set(false)
+        encoderQueue.clear()
 
         val startingSnap = _snapshot.updateAndGetCompat { prev ->
             prev.copy(
@@ -541,7 +569,8 @@ class AudioRecordingService : Service() {
                     isCaptureActive = true,
                     diagnostics = prev.diagnostics.copy(
                         encoderInputBytes = 0L,
-                        encoderOutputBytes = 0L
+                        encoderOutputBytes = 0L,
+                        droppedEncoderChunks = 0L
                     )
                 )
             }
@@ -579,240 +608,299 @@ class AudioRecordingService : Service() {
         pcmAnalyzer: AudioSignalAnalyzer,
         channels: Int
     ) {
-        captureJob?.cancel()
+        stopPipelineWorkers()
         val frameChunkSamples = 1024 * channels.coerceAtLeast(1)
-        val buffer = ShortArray(frameChunkSamples)
+        encoderQueue.clear()
+        chunkPool.clear()
+        val visChannel = Channel<PcmChunk>(capacity = Channel.CONFLATED)
+        analyzerChannel = visChannel
+        lastDataReceivedMs = System.currentTimeMillis()
+
+        // --- STAGE 2: Dedicated Encoder Worker Thread (THREAD_PRIORITY_AUDIO) ---
+        val encWorker = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            try {
+                while (!captureStopRequested.get() || encoderQueue.isNotEmpty()) {
+                    val chunk = encoderQueue.poll(60L, TimeUnit.MILLISECONDS) ?: continue
+                    try {
+                        if (chunk.count > 0) {
+                            synchronized(encoderLock) {
+                                val enc = activeEncoder
+                                if (enc != null) {
+                                    enc.writePcm(chunk.samples, chunk.count)
+                                    recordingPcmSamples.addAndGet(chunk.count.toLong())
+                                    latestEncInputBytes = enc.inputBytes
+                                    latestEncOutputBytes = enc.outputBytes
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        recordCaptureError("Encoder", "Background encoder write failed", e)
+                    } finally {
+                        chunkPool.offer(chunk)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                // Clean exit when stopping
+            }
+        }, "AudioRec-Encoder").apply { isDaemon = true }
+        encoderThread = encWorker
+        encWorker.start()
+
+        // --- STAGE 3: Analyzer & UI Emitter Coroutine (Dispatchers.Default) ---
         var lastUiEmitMs = 0L
-        var lastDataReceivedMs = System.currentTimeMillis()
         var loggedFirstPcm = false
-        var loggedNoDataWarning = false
         var loggedFirstAudio = false
 
-        captureJob = serviceScope.launch(Dispatchers.IO) {
-            try {
-                while (isActive && !captureStopRequested.get()) {
-                    val read = app.captureManager.readNonBlocking(buffer)
-                    val now = System.currentTimeMillis()
+        analyzerJob = serviceScope.launch(Dispatchers.Default) {
+            for (chunk in visChannel) {
+                if (captureStopRequested.get()) break
+                val now = System.currentTimeMillis()
+                val analysis = pcmAnalyzer.analyze(
+                    interleavedSamples = chunk.samples,
+                    sampleCount = chunk.count,
+                    interpolate = !lowPerfVisualizer
+                )
 
-                    when {
-                        read > 0 -> {
-                            lastDataReceivedMs = now
-                            loggedNoDataWarning = false
+                if (analysis.isZeroFilled) {
+                    zeroFilledBuffers.incrementAndGet()
+                }
+                if (!analysis.isSilent) {
+                    nonSilentBuffers.incrementAndGet()
+                    lastAudioSignalMs = now
+                    lastActivityMs = now
+                    if (isRecordingFeedingEncoder.get() && !isRecordingPaused.get()) {
+                        recordingNonSilentBuffers.incrementAndGet()
+                    }
+                    silentFrameStreak = 0
+                    if (!loggedFirstAudio) {
+                        loggedFirstAudio = true
+                        app.logManager.log(
+                            LogSeverity.INFO,
+                            "Capture",
+                            "Non-silent internal audio DETECTED (rms=${"%.4f".format(analysis.rms)}, " +
+                                "peak=${"%.4f".format(analysis.peak)})"
+                        )
+                    }
+                } else {
+                    silentFrameStreak++
+                }
 
-                            var encIn = 0L
-                            var encOut = 0L
-                            // 1. Feed encoder ONLY while actively recording (never during preview or pause)
-                            if (isRecordingFeedingEncoder.get() && !isRecordingPaused.get()) {
-                                synchronized(encoderLock) {
-                                    val enc = activeEncoder
-                                    if (enc != null) {
-                                        enc.writePcm(buffer, read)
-                                        recordingPcmSamples += read.toLong()
-                                        encIn = enc.inputBytes
-                                        encOut = enc.outputBytes
-                                    }
-                                }
-                            } else {
-                                synchronized(encoderLock) {
-                                    activeEncoder?.let { enc ->
-                                        encIn = enc.inputBytes
-                                        encOut = enc.outputBytes
-                                    }
-                                }
-                            }
+                if (!loggedFirstPcm) {
+                    loggedFirstPcm = true
+                    app.logManager.log(
+                        LogSeverity.INFO,
+                        "Capture",
+                        "First PCM buffer received: samples=${analysis.sampleCount}, " +
+                            "bytes=${analysis.byteCount}, zeroFilled=${analysis.isZeroFilled}, state=${analysis.signalState.label}"
+                    )
+                }
 
-                            // 2. Always feed shared PCM stream -> Signal & Waveform Analyzer
-                            val analysis = pcmAnalyzer.analyze(
-                                interleavedSamples = buffer,
-                                sampleCount = read,
-                                interpolate = !lowPerfVisualizer
+                val interval = if (lowPerfVisualizer) maxOf(waveformIntervalMs, 100L) else waveformIntervalMs
+                if (now - lastUiEmitMs >= interval) {
+                    lastUiEmitMs = now
+                    val waveBars = if (lowPerfVisualizer) {
+                        List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f }
+                    } else {
+                        analysis.waveformBars.toList()
+                    }
+                    val leftBars = if (lowPerfVisualizer) {
+                        List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f }
+                    } else {
+                        analysis.waveformLeftBars.toList()
+                    }
+                    val rightBars = if (lowPerfVisualizer) {
+                        List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f }
+                    } else {
+                        analysis.waveformRightBars.toList()
+                    }
+                    val bars = if (lowPerfVisualizer) {
+                        List(activeVisualization.spectrumBarCount) { 0f }
+                    } else {
+                        analysis.spectrumBars.toList()
+                    }
+                    val idleElapsedMs = (now - lastActivityMs).coerceAtLeast(0L)
+                    val hasRecentSignal = lastAudioSignalMs > 0L && (now - lastAudioSignalMs) < RECENT_SIGNAL_WINDOW_MS
+                    val sessionState = CaptureSessionState.evaluate(
+                        isCaptureActive = true,
+                        recordingState = _snapshot.value.state,
+                        hasRecentAudioSignal = hasRecentSignal,
+                        idleElapsedMs = idleElapsedMs
+                    )
+                    val remainingSec = if (_snapshot.value.state == RecordingState.IDLE) {
+                        CaptureSessionState.remainingIdleSeconds(idleElapsedMs)
+                    } else {
+                        null
+                    }
+                    _snapshot.update { prev ->
+                        prev.copy(
+                            amplitude = analysis.rms,
+                            waveformBars = waveBars,
+                            waveformLeftBars = leftBars,
+                            waveformRightBars = rightBars,
+                            spectrumBars = bars,
+                            visualization = activeVisualization,
+                            isCaptureActive = true,
+                            captureSessionState = sessionState,
+                            idleRemainingSec = remainingSec,
+                            isSilentWarning = silentFrameStreak > 80,
+                            diagnostics = prev.diagnostics.copy(
+                                audioRecordInitState = app.captureManager.initStateLabel(),
+                                audioRecordRecordingState = app.captureManager.recordingStateLabel(),
+                                pcmSamplesReceived = totalPcmSamples.get(),
+                                totalCapturedBytes = totalCapturedBytes.get(),
+                                currentRms = analysis.rms,
+                                currentPeak = analysis.peak,
+                                currentRmsDb = analysis.rmsDb,
+                                zeroFilledBuffers = zeroFilledBuffers.get(),
+                                nonSilentBuffers = nonSilentBuffers.get(),
+                                encoderInputBytes = latestEncInputBytes,
+                                encoderOutputBytes = latestEncOutputBytes,
+                                droppedEncoderChunks = droppedEncoderChunks.get(),
+                                dominantFrequencyHz = analysis.dominantFrequencyHz,
+                                signalState = analysis.signalState
                             )
-
-                            totalPcmSamples += analysis.sampleCount.toLong()
-                            totalCapturedBytes += analysis.byteCount.toLong()
-                            if (analysis.isZeroFilled) {
-                                zeroFilledBuffers++
-                            }
-                            if (!analysis.isSilent) {
-                                nonSilentBuffers++
-                                lastAudioSignalMs = now
-                                lastActivityMs = now
-                                if (isRecordingFeedingEncoder.get() && !isRecordingPaused.get()) {
-                                    recordingNonSilentBuffers++
-                                }
-                                silentFrameStreak = 0
-                                if (!loggedFirstAudio) {
-                                    loggedFirstAudio = true
-                                    app.logManager.log(
-                                        LogSeverity.INFO,
-                                        "Capture",
-                                        "Non-silent internal audio DETECTED (rms=${"%.4f".format(analysis.rms)}, " +
-                                            "peak=${"%.4f".format(analysis.peak)})"
-                                    )
-                                }
-                            } else {
-                                silentFrameStreak++
-                            }
-
-                            if (!loggedFirstPcm) {
-                                loggedFirstPcm = true
-                                app.logManager.log(
-                                    LogSeverity.INFO,
-                                    "Capture",
-                                    "First PCM buffer received: samples=${analysis.sampleCount}, " +
-                                        "bytes=${analysis.byteCount}, zeroFilled=${analysis.isZeroFilled}, state=${analysis.signalState.label}"
-                                )
-                            }
-
-                            // 3. Throttled emission feeding BOTH main UI and floating waveform
-                            val interval = if (lowPerfVisualizer) maxOf(waveformIntervalMs, 100L) else waveformIntervalMs
-                            if (now - lastUiEmitMs >= interval) {
-                                lastUiEmitMs = now
-                                val waveBars = if (lowPerfVisualizer) {
-                                    List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f }
-                                } else {
-                                    analysis.waveformBars.toList()
-                                }
-                                val leftBars = if (lowPerfVisualizer) {
-                                    List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f }
-                                } else {
-                                    analysis.waveformLeftBars.toList()
-                                }
-                                val rightBars = if (lowPerfVisualizer) {
-                                    List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f }
-                                } else {
-                                    analysis.waveformRightBars.toList()
-                                }
-                                val bars = if (lowPerfVisualizer) {
-                                    List(activeVisualization.spectrumBarCount) { 0f }
-                                } else {
-                                    analysis.spectrumBars.toList()
-                                }
-                                val idleElapsedMs = (now - lastActivityMs).coerceAtLeast(0L)
-                                val hasRecentSignal = lastAudioSignalMs > 0L && (now - lastAudioSignalMs) < RECENT_SIGNAL_WINDOW_MS
-                                val sessionState = CaptureSessionState.evaluate(
-                                    isCaptureActive = true,
-                                    recordingState = _snapshot.value.state,
-                                    hasRecentAudioSignal = hasRecentSignal,
-                                    idleElapsedMs = idleElapsedMs
-                                )
-                                val remainingSec = if (_snapshot.value.state == RecordingState.IDLE) {
-                                    CaptureSessionState.remainingIdleSeconds(idleElapsedMs)
-                                } else {
-                                    null
-                                }
-                                val updatedSnap = _snapshot.updateAndGetCompat { prev ->
-                                    prev.copy(
-                                        amplitude = analysis.rms,
-                                        waveformBars = waveBars,
-                                        waveformLeftBars = leftBars,
-                                        waveformRightBars = rightBars,
-                                        spectrumBars = bars,
-                                        visualization = activeVisualization,
-                                        isCaptureActive = true,
-                                        captureSessionState = sessionState,
-                                        idleRemainingSec = remainingSec,
-                                        isSilentWarning = silentFrameStreak > 80,
-                                        diagnostics = prev.diagnostics.copy(
-                                            audioRecordInitState = app.captureManager.initStateLabel(),
-                                            audioRecordRecordingState = app.captureManager.recordingStateLabel(),
-                                            pcmSamplesReceived = totalPcmSamples,
-                                            totalCapturedBytes = totalCapturedBytes,
-                                            currentRms = analysis.rms,
-                                            currentPeak = analysis.peak,
-                                            currentRmsDb = analysis.rmsDb,
-                                            zeroFilledBuffers = zeroFilledBuffers,
-                                            nonSilentBuffers = nonSilentBuffers,
-                                            encoderInputBytes = encIn,
-                                            encoderOutputBytes = encOut,
-                                            dominantFrequencyHz = analysis.dominantFrequencyHz,
-                                            signalState = analysis.signalState
-                                        )
-                                    )
-                                }
-                                mainHandler.post {
-                                    if (isServiceDestroyed) return@post
-                                    val liveSnap = _snapshot.value
-                                    if (floatingControls?.isWaveformWindowShowing == true ||
-                                        liveSnap.isFloatingWaveformVisible
-                                    ) {
-                                        floatingControls?.syncFloatingWaveform(liveSnap)
-                                    }
-                                }
-                            }
-                        }
-
-                        read == 0 -> {
-                            val silentMs = now - lastDataReceivedMs
-                            if (silentMs >= NO_DATA_TIMEOUT_MS) {
-                                if (!loggedNoDataWarning) {
-                                    loggedNoDataWarning = true
-                                    app.logManager.log(
-                                        LogSeverity.WARN,
-                                        "Capture",
-                                        "NO_DATA: AudioRecord returned 0 samples for ${silentMs}ms " +
-                                            "(init=${app.captureManager.initStateLabel()}, rec=${app.captureManager.recordingStateLabel()})"
-                                    )
-                                }
-                                if (now - lastUiEmitMs >= 200L) {
-                                    lastUiEmitMs = now
-                                    pcmAnalyzer.reset()
-                                    val clearedSnap = _snapshot.updateAndGetCompat { prev ->
-                                        prev.copy(
-                                            amplitude = 0f,
-                                            waveformBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
-                                            waveformLeftBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
-                                            waveformRightBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
-                                            spectrumBars = List(activeVisualization.spectrumBarCount) { 0f },
-                                            diagnostics = prev.diagnostics.copy(
-                                                audioRecordInitState = app.captureManager.initStateLabel(),
-                                                audioRecordRecordingState = app.captureManager.recordingStateLabel(),
-                                                currentRms = 0f,
-                                                currentPeak = 0f,
-                                                currentRmsDb = AudioSignalAnalyzer.MIN_DB,
-                                                dominantFrequencyHz = 0f,
-                                                signalState = CaptureSignalState.NO_DATA
-                                            )
-                                        )
-                                    }
-                                    mainHandler.post { floatingControls?.update(clearedSnap) }
-                                }
-                            }
-                            delay(8L)
-                        }
-
-                        else -> {
-                            val err = "AudioRecord.read() error code=$read"
-                            recordCaptureError("Capture", err, null)
-                            stopCaptureAndRecording("Capture stream interrupted (code=$read)")
-                            break
+                        )
+                    }
+                    mainHandler.post {
+                        if (isServiceDestroyed) return@post
+                        val liveSnap = _snapshot.value
+                        if (floatingControls?.isWaveformWindowShowing == true ||
+                            liveSnap.isFloatingWaveformVisible
+                        ) {
+                            floatingControls?.syncFloatingWaveform(liveSnap)
                         }
                     }
+                }
+            }
+        }
 
-                    // Enforce 5-minute idle auto-stop (stops MediaProjection + AudioRecord + FGS + notification)
-                    if (_snapshot.value.state == RecordingState.IDLE && !idleTimeoutTriggered.get()) {
-                        val idleElapsedMs = (now - lastActivityMs).coerceAtLeast(0L)
-                        val sessionState = CaptureSessionState.evaluate(
-                            isCaptureActive = true,
-                            recordingState = RecordingState.IDLE,
-                            hasRecentAudioSignal = lastAudioSignalMs > 0L && (now - lastAudioSignalMs) < RECENT_SIGNAL_WINDOW_MS,
-                            idleElapsedMs = idleElapsedMs
+        // --- Watchdog for NO_DATA UI notification & 5-min idle auto-stop ---
+        watchdogJob = serviceScope.launch(Dispatchers.Default) {
+            var loggedNoDataWarning = false
+            while (isActive && !captureStopRequested.get()) {
+                delay(500L)
+                val now = System.currentTimeMillis()
+                val silentMs = now - lastDataReceivedMs
+                if (silentMs >= NO_DATA_TIMEOUT_MS) {
+                    if (!loggedNoDataWarning) {
+                        loggedNoDataWarning = true
+                        app.logManager.log(
+                            LogSeverity.WARN,
+                            "Capture",
+                            "NO_DATA: AudioRecord returned 0 samples for ${silentMs}ms " +
+                                "(init=${app.captureManager.initStateLabel()}, rec=${app.captureManager.recordingStateLabel()})"
                         )
-                        if (sessionState == CaptureSessionState.IDLE_TIMEOUT && idleTimeoutTriggered.compareAndSet(false, true)) {
-                            _snapshot.update { it.copy(captureSessionState = CaptureSessionState.IDLE_TIMEOUT, idleRemainingSec = 0) }
-                            app.logManager.log(LogSeverity.INFO, "Service", "Idle timeout reached (5 min); stopping foreground service & MediaProjection")
-                            stopCaptureAndRecording("Idle timeout (5 min)")
+                    }
+                    pcmAnalyzer.reset()
+                    val clearedSnap = _snapshot.updateAndGetCompat { prev ->
+                        prev.copy(
+                            amplitude = 0f,
+                            waveformBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+                            waveformLeftBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+                            waveformRightBars = List(RecordingSnapshot.WAVEFORM_BAR_COUNT) { 0f },
+                            spectrumBars = List(activeVisualization.spectrumBarCount) { 0f },
+                            diagnostics = prev.diagnostics.copy(
+                                audioRecordInitState = app.captureManager.initStateLabel(),
+                                audioRecordRecordingState = app.captureManager.recordingStateLabel(),
+                                currentRms = 0f,
+                                currentPeak = 0f,
+                                currentRmsDb = AudioSignalAnalyzer.MIN_DB,
+                                dominantFrequencyHz = 0f,
+                                signalState = CaptureSignalState.NO_DATA
+                            )
+                        )
+                    }
+                    mainHandler.post { floatingControls?.update(clearedSnap) }
+                } else {
+                    loggedNoDataWarning = false
+                }
+
+                if (_snapshot.value.state == RecordingState.IDLE && !idleTimeoutTriggered.get()) {
+                    val idleElapsedMs = (now - lastActivityMs).coerceAtLeast(0L)
+                    val sessionState = CaptureSessionState.evaluate(
+                        isCaptureActive = true,
+                        recordingState = RecordingState.IDLE,
+                        hasRecentAudioSignal = lastAudioSignalMs > 0L && (now - lastAudioSignalMs) < RECENT_SIGNAL_WINDOW_MS,
+                        idleElapsedMs = idleElapsedMs
+                    )
+                    if (sessionState == CaptureSessionState.IDLE_TIMEOUT && idleTimeoutTriggered.compareAndSet(false, true)) {
+                        _snapshot.update { it.copy(captureSessionState = CaptureSessionState.IDLE_TIMEOUT, idleRemainingSec = 0) }
+                        app.logManager.log(LogSeverity.INFO, "Service", "Idle timeout reached (5 min); stopping foreground service & MediaProjection")
+                        stopCaptureAndRecording("Idle timeout (5 min)")
+                        break
+                    }
+                }
+            }
+        }
+
+        // --- STAGE 1: Dedicated Urgent-Audio Capture Reader Thread (READ_BLOCKING) ---
+        val capThread = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            val readBuffer = ShortArray(frameChunkSamples)
+            try {
+                while (!captureStopRequested.get()) {
+                    val read = app.captureManager.readBlocking(readBuffer)
+                    if (captureStopRequested.get()) break
+                    when {
+                        read > 0 -> {
+                            lastDataReceivedMs = System.currentTimeMillis()
+                            totalPcmSamples.addAndGet(read.toLong())
+                            totalCapturedBytes.addAndGet(read.toLong() * 2L)
+
+                            // Enqueue copy to dedicated encoder thread without EVER blocking AudioRecord reader
+                            if (isRecordingFeedingEncoder.get() && !isRecordingPaused.get()) {
+                                val pooled = chunkPool.poll() ?: PcmChunk(ShortArray(maxOf(frameChunkSamples, read)), 0)
+                                val target = if (pooled.samples.size >= read) pooled else PcmChunk(ShortArray(read), 0)
+                                System.arraycopy(readBuffer, 0, target.samples, 0, read)
+                                target.count = read
+                                if (!encoderQueue.offer(target)) {
+                                    droppedEncoderChunks.incrementAndGet()
+                                    chunkPool.offer(target)
+                                }
+                            }
+
+                            // Send conflated copy for analyzer/visualizer (drops stale frames automatically)
+                            val visCopy = readBuffer.copyOf(read)
+                            visChannel.trySend(PcmChunk(visCopy, read))
+                        }
+                        read == 0 -> {
+                            // Keep reading cleanly if driver returns 0 momentarily
+                        }
+                        else -> {
+                            if (!captureStopRequested.get()) {
+                                val err = "AudioRecord.read() error code=$read"
+                                recordCaptureError("Capture", err, null)
+                                stopCaptureAndRecording("Capture stream interrupted (code=$read)")
+                            }
                             break
                         }
                     }
                 }
             } catch (e: Exception) {
-                recordCaptureError("Capture", "Capture loop exception", e)
                 if (!captureStopRequested.get()) {
+                    recordCaptureError("Capture", "Capture loop exception", e)
                     stopCaptureAndRecording("Unexpected capture error: ${e.message}")
                 }
+            } finally {
+                visChannel.close()
             }
-        }
+        }, "AudioRec-Capture").apply { isDaemon = true }
+        captureThread = capThread
+        capThread.start()
+    }
+
+    private fun stopPipelineWorkers() {
+        watchdogJob?.cancel()
+        watchdogJob = null
+        analyzerJob?.cancel()
+        analyzerJob = null
+        analyzerChannel?.close()
+        analyzerChannel = null
+        captureThread?.interrupt()
+        captureThread = null
+        encoderThread?.interrupt()
+        encoderThread = null
     }
 
     private fun startTimerLoop() {
@@ -925,7 +1013,6 @@ class AudioRecordingService : Service() {
 
         val detachedEncoder: AudioStreamEncoder?
         val detachedTemp: File?
-        val recSamples = recordingPcmSamples
         synchronized(encoderLock) {
             detachedEncoder = activeEncoder
             detachedTemp = tempFile
@@ -933,10 +1020,27 @@ class AudioRecordingService : Service() {
             tempFile = null
         }
 
+        // Flush any remaining queued PCM chunks to the detached encoder BEFORE finalizing
+        if (detachedEncoder != null) {
+            withContext(Dispatchers.IO) {
+                while (true) {
+                    val pending = encoderQueue.poll() ?: break
+                    if (pending.count > 0) {
+                        runCatching {
+                            detachedEncoder.writePcm(pending.samples, pending.count)
+                            recordingPcmSamples.addAndGet(pending.count.toLong())
+                        }
+                    }
+                    chunkPool.offer(pending)
+                }
+            }
+        }
+        val recSamples = recordingPcmSamples.get()
+
         app.logManager.log(
             LogSeverity.INFO,
             "Service",
-            "Finalizing recording ($reason) | duration=${finalDurationMs}ms | recPcmSamples=$recSamples | keepCapture=$keepCaptureAlive"
+            "Finalizing recording ($reason) | duration=${finalDurationMs}ms | recPcmSamples=$recSamples | dropped=${droppedEncoderChunks.get()} | keepCapture=$keepCaptureAlive"
         )
 
         var savedName: String? = null
@@ -946,7 +1050,7 @@ class AudioRecordingService : Service() {
 
         try {
             if (detachedEncoder != null && detachedTemp != null) {
-                val stats = detachedEncoder.finalize()
+                val stats = withContext(Dispatchers.IO) { detachedEncoder.finalize() }
                 finalEncIn = stats.inputBytes
                 finalEncOut = stats.outputBytes
 
@@ -1014,7 +1118,8 @@ class AudioRecordingService : Service() {
                     lastSavedRecordingName = savedName,
                     diagnostics = prev.diagnostics.copy(
                         encoderInputBytes = finalEncIn,
-                        encoderOutputBytes = finalEncOut
+                        encoderOutputBytes = finalEncOut,
+                        droppedEncoderChunks = droppedEncoderChunks.get()
                     )
                 )
             }
@@ -1043,17 +1148,18 @@ class AudioRecordingService : Service() {
         isRecordingPaused.set(false)
         timerJob?.cancel()
         timerJob = null
-        captureJob?.join()
-        captureJob = null
+        app.captureManager.release()
+        stopPipelineWorkers()
         analyzer?.reset()
         analyzer = null
-        app.captureManager.release()
         releaseProjection()
 
+        val pcmRx = totalPcmSamples.get()
+        val nonSilent = nonSilentBuffers.get()
         val finalSignalState = when {
             overrideError != null -> CaptureSignalState.CAPTURE_ERROR
-            totalPcmSamples == 0L -> CaptureSignalState.NO_DATA
-            nonSilentBuffers == 0L -> CaptureSignalState.SILENCE
+            pcmRx == 0L -> CaptureSignalState.NO_DATA
+            nonSilent == 0L -> CaptureSignalState.SILENCE
             else -> CaptureSignalState.AUDIO_DETECTED
         }
 
@@ -1082,15 +1188,16 @@ class AudioRecordingService : Service() {
             diagnostics = CaptureDiagnostics(
                 audioRecordInitState = "RELEASED",
                 audioRecordRecordingState = "STOPPED",
-                pcmSamplesReceived = totalPcmSamples,
-                totalCapturedBytes = totalCapturedBytes,
-                zeroFilledBuffers = zeroFilledBuffers,
-                nonSilentBuffers = nonSilentBuffers,
+                pcmSamplesReceived = pcmRx,
+                totalCapturedBytes = totalCapturedBytes.get(),
+                zeroFilledBuffers = zeroFilledBuffers.get(),
+                nonSilentBuffers = nonSilent,
                 sampleRate = activePreset.sampleRate,
                 channelCount = activePreset.channels,
                 pcmFormat = "PCM_16BIT",
                 encoderInputBytes = finalEncIn,
                 encoderOutputBytes = finalEncOut,
+                droppedEncoderChunks = droppedEncoderChunks.get(),
                 signalState = finalSignalState,
                 lastError = overrideError ?: lastErrorMessage,
                 lastErrorTimestampMs = lastErrorTsMs
@@ -1168,12 +1275,13 @@ class AudioRecordingService : Service() {
         captureStopRequested.set(true)
         isRecordingFeedingEncoder.set(false)
         timerJob?.cancel()
-        captureJob?.cancel()
         timerJob = null
-        captureJob = null
+        app.captureManager.release()
+        stopPipelineWorkers()
+        encoderQueue.clear()
+        chunkPool.clear()
         analyzer?.reset()
         analyzer = null
-        app.captureManager.release()
         synchronized(encoderLock) {
             if (abortEncoder) runCatching { activeEncoder?.abort() }
             activeEncoder = null
@@ -1277,6 +1385,7 @@ class AudioRecordingService : Service() {
 
         private const val NO_DATA_TIMEOUT_MS = 1500L
         private const val RECENT_SIGNAL_WINDOW_MS = 5000L
+        private const val ENCODER_QUEUE_CAPACITY = 96
 
         @Volatile
         private var activeVisualization: VisualizationSettings = VisualizationSettings()

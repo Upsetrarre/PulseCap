@@ -369,7 +369,8 @@ data class CaptureDiagnostics(
     val signalState: CaptureSignalState = CaptureSignalState.NO_DATA,
     val lastError: String? = null,
     val lastErrorTimestampMs: Long? = null,
-    val bufferSizeBytes: Int = 0
+    val bufferSizeBytes: Int = 0,
+    val droppedEncoderChunks: Long = 0L
 )
 
 data class RecordingSnapshot(

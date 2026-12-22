@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -207,6 +208,7 @@ fun MainWaveformVisualizer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(effectiveHeight)
+                    .graphicsLayer()
                     .clip(RoundedCornerShape(16.dp))
                     .background(MaterialTheme.colorScheme.background.copy(alpha = bgAlpha))
                     .testTag("main_waveform_canvas_container"),

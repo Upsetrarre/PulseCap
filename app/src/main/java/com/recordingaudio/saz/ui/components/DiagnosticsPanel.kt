@@ -131,6 +131,11 @@ fun DiagnosticsPanel(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                     DiagRow("Encoder Input Bytes", "${diagnostics.encoderInputBytes} B (${RecordingFileManager.formatFileSize(diagnostics.encoderInputBytes)})")
                     DiagRow("Encoder Output Bytes", "${diagnostics.encoderOutputBytes} B (${RecordingFileManager.formatFileSize(diagnostics.encoderOutputBytes)})")
+                    DiagRow(
+                        "Dropped Enc Chunks",
+                        diagnostics.droppedEncoderChunks.toString(),
+                        valueColor = if (diagnostics.droppedEncoderChunks > 0L) SignalCoral else StatusEmerald
+                    )
                     if (!diagnostics.lastError.isNullOrBlank()) {
                         HorizontalDivider(color = SignalCoral.copy(alpha = 0.35f))
                         Text(

@@ -34,10 +34,10 @@ private val AppShapes = Shapes(
 )
 
 /**
- * Computes custom box surface colors using [preset] and [brightness] (0.20f..1.0f).
- * Preserves crisp contrast automatically for light vs dark box choices.
+ * Computes custom box surface colors using [preset] and [brightness] (0.01f..1.0f).
+ * Preserves crisp contrast automatically for light vs dark box choices, even at 1% brightness.
  */
-private fun resolveBoxSurface(
+fun resolveBoxSurface(
     baseSurface: Color,
     baseSurfaceHigh: Color,
     baseOnSurface: Color,
@@ -47,42 +47,54 @@ private fun resolveBoxSurface(
     brightness: Float,
     isCustomBackground: Boolean
 ): BoxSurfacePalette {
-    val b = brightness.coerceIn(0.20f, 1.0f)
-    val surfaceAlpha = if (isCustomBackground) (0.35f + b * 0.57f).coerceIn(0.35f, 0.94f) else 1f
+    val b = brightness.coerceIn(MIN_BOX_BRIGHTNESS, MAX_BOX_BRIGHTNESS)
+    val surfaceAlpha = if (isCustomBackground) (0.12f + b * 0.82f).coerceIn(0.12f, 0.94f) else 1f
     if (preset == BoxColorPreset.DEFAULT) {
-        val adjustedSurface = if (b < 0.85f) lerp(Color.Black, baseSurface, (b / 0.85f).coerceIn(0.25f, 1f)) else lerp(baseSurface, Color.White, ((b - 0.85f) / 0.15f) * 0.14f)
-        val adjustedHigh = if (b < 0.85f) lerp(Color.Black, baseSurfaceHigh, (b / 0.85f).coerceIn(0.25f, 1f)) else lerp(baseSurfaceHigh, Color.White, ((b - 0.85f) / 0.15f) * 0.16f)
+        val adjustedSurface = if (b < 0.85f) {
+            lerp(Color(0xFF030305), baseSurface, (b / 0.85f).coerceIn(0.01f, 1f))
+        } else {
+            lerp(baseSurface, Color.White, ((b - 0.85f) / 0.15f) * 0.14f)
+        }
+        val adjustedHigh = if (b < 0.85f) {
+            lerp(Color(0xFF06070A), baseSurfaceHigh, (b / 0.85f).coerceIn(0.03f, 1f))
+        } else {
+            lerp(baseSurfaceHigh, Color.White, ((b - 0.85f) / 0.15f) * 0.16f)
+        }
+        val outline = if (b < 0.25f) lerp(baseOutline, Color.White, 0.18f) else baseOutline
         return BoxSurfacePalette(
             surface = adjustedSurface.copy(alpha = surfaceAlpha),
-            surfaceVariant = adjustedHigh.copy(alpha = (surfaceAlpha + 0.03f).coerceAtMost(1f)),
+            surfaceVariant = adjustedHigh.copy(alpha = (surfaceAlpha + 0.04f).coerceAtMost(1f)),
             onSurface = baseOnSurface,
             onSurfaceVariant = baseOnSecondary,
-            outlineVariant = baseOutline
+            outlineVariant = outline
         )
     }
 
     val raw = Color(preset.colorHex)
     val adjusted = if (preset.isLight) {
-        lerp(Color(0xFF94A3B8), raw, (0.35f + b * 0.65f).coerceIn(0.35f, 1f))
+        lerp(Color(0xFF64748B), raw, (0.05f + b * 0.95f).coerceIn(0.05f, 1f))
     } else {
-        // Scale dark box tone from very dim to lifted bright tint
         if (b <= 0.75f) {
-            lerp(Color.Black, raw, (0.30f + (b / 0.75f) * 0.70f).coerceIn(0.30f, 1f))
+            lerp(Color(0xFF020304), raw, (0.02f + (b / 0.75f) * 0.98f).coerceIn(0.02f, 1f))
         } else {
             lerp(raw, Color.White, ((b - 0.75f) / 0.25f) * 0.22f)
         }
     }
-    val adjustedHigh = if (preset.isLight) lerp(adjusted, Color.Black, 0.07f) else lerp(adjusted, Color.White, 0.09f)
+    val adjustedHigh = if (preset.isLight) lerp(adjusted, Color.Black, 0.08f) else lerp(adjusted, Color.White, 0.10f)
+    val outline = if (preset.isLight) Color(0xFFCBD5E1) else lerp(adjusted, Color.White, if (b < 0.25f) 0.28f else 0.20f)
     return BoxSurfacePalette(
         surface = adjusted.copy(alpha = surfaceAlpha),
-        surfaceVariant = adjustedHigh.copy(alpha = (surfaceAlpha + 0.03f).coerceAtMost(1f)),
+        surfaceVariant = adjustedHigh.copy(alpha = (surfaceAlpha + 0.04f).coerceAtMost(1f)),
         onSurface = if (preset.isLight) OnLightPrimary else OnDarkPrimary,
         onSurfaceVariant = if (preset.isLight) OnLightSecondary else OnDarkSecondary,
-        outlineVariant = if (preset.isLight) Color(0xFFCBD5E1) else lerp(adjusted, Color.White, 0.20f)
+        outlineVariant = outline
     )
 }
 
-private data class BoxSurfacePalette(
+const val MIN_BOX_BRIGHTNESS = 0.01f
+const val MAX_BOX_BRIGHTNESS = 1.0f
+
+data class BoxSurfacePalette(
     val surface: Color,
     val surfaceVariant: Color,
     val onSurface: Color,
