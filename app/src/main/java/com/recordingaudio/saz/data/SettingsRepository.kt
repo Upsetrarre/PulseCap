@@ -71,7 +71,7 @@ class SettingsRepository(private val context: Context) {
         val VIS_BG_OPACITY = floatPreferencesKey("vis_bg_opacity")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val BOX_COLOR_PRESET = stringPreferencesKey("box_color_preset")
-        val BOX_BRIGHTNESS = floatPreferencesKey("box_brightness")
+        val BOX_BLUR = floatPreferencesKey("box_blur")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val UPDATE_REPO = stringPreferencesKey("update_repo")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
@@ -98,7 +98,7 @@ class SettingsRepository(private val context: Context) {
                 customBackgroundPath = validBgPath,
                 backgroundBlurPercent = (prefs[Keys.BACKGROUND_BLUR] ?: 25).coerceIn(0, 100),
                 boxColorPreset = enumOrDefault(prefs[Keys.BOX_COLOR_PRESET], BoxColorPreset.DEFAULT),
-                boxBrightness = (prefs[Keys.BOX_BRIGHTNESS] ?: 0.85f).coerceIn(0.01f, 1.0f),
+                boxBlur = (prefs[Keys.BOX_BLUR] ?: 0.50f).coerceIn(0.01f, 1.0f),
                 language = enumOrDefault(prefs[Keys.APP_LANGUAGE], AppLanguage.SYSTEM),
                 animationPreset = enumOrDefault(prefs[Keys.ANIMATION_PRESET], AnimationPreset.BETTER),
                 audioQualityPreset = enumOrDefault(prefs[Keys.AUDIO_QUALITY], AudioQualityPreset.LOSSLESS),
@@ -283,8 +283,8 @@ class SettingsRepository(private val context: Context) {
         context.pulseCapDataStore.edit { it[Keys.BOX_COLOR_PRESET] = preset.name }
     }
 
-    suspend fun setBoxBrightness(brightness: Float) {
-        context.pulseCapDataStore.edit { it[Keys.BOX_BRIGHTNESS] = brightness.coerceIn(0.01f, 1.0f) }
+    suspend fun setBoxBlur(blur: Float) {
+        context.pulseCapDataStore.edit { it[Keys.BOX_BLUR] = blur.coerceIn(0.01f, 1.0f) }
     }
 
     suspend fun setAutoCheckUpdates(enabled: Boolean) {

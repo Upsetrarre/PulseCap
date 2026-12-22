@@ -45,21 +45,25 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.recordingaudio.saz.model.BackgroundTemplate
 import com.recordingaudio.saz.model.UserSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * GPU-accelerated studio background with smooth sensor-driven parallax motion.
+ * GPU-accelerated studio background with inertia + jelly-bounce shake physics.
  *
- * Motion behavior:
+ * Physics behavior:
  * - Active ONLY when the user selects an imported custom image (BackgroundTemplate.CUSTOM)
+ * - Does NOT follow static phone tilt/gravity
+ * - Uses Sensor.TYPE_LINEAR_ACCELERATION (or high-pass filtered TYPE_ACCELEROMETER fallback)
+ * - Moves OPPOSITE to shake direction (inertia: shake left -> image shifts right)
+ * - Clamped to ±24dp with 1.12f overscan scale so edges never clip during bounce
+ * - Drives translationX/Y via animateFloatAsState(spring(dampingRatio = 0.45f, StiffnessLow))
+ *   for a playful jelly bounce that settles back to center (0f, 0f) when still
  * - Respects app & system reduced-motion settings
- * - Prefers fused TYPE_ROTATION_VECTOR / TYPE_GRAVITY before low-pass filtered TYPE_ACCELEROMETER
- * - Smooths target X/Y with animateFloatAsState(spring(NoBouncy, VeryLow)) to prevent jitter
- * - Applies overscan scale (1.09f) + translation purely via GPU graphicsLayer so edges never leak
- * - Records the rendered backdrop into [backgroundLayer] so glass cards/dock can blur it in real time
  */
 @Composable
 fun StudioBackground(
@@ -109,9 +113,9 @@ fun StudioBackground(
         onCustomBackgroundReady?.invoke(true)
     }
 
-    val motionOffset = rememberMotionParallaxOffset(
+    val motionOffset = rememberInertiaJellyOffset(
         enabled = useCustom && !reducedMotion,
-        maxShiftDp = PARALLAX_MAX_SHIFT_DP
+        maxShiftDp = INERTIA_MAX_SHIFT_DP
     )
 
     Box(
@@ -155,8 +159,8 @@ fun StudioBackground(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = PARALLAX_OVERSCAN_SCALE
-                            scaleY = PARALLAX_OVERSCAN_SCALE
+                            scaleX = INERTIA_OVERSCAN_SCALE
+                            scaleY = INERTIA_OVERSCAN_SCALE
                             translationX = motionOffset.first
                             translationY = motionOffset.second
                         }
@@ -175,7 +179,7 @@ fun StudioBackground(
 }
 
 @Composable
-private fun rememberMotionParallaxOffset(
+private fun rememberInertiaJellyOffset(
     enabled: Boolean,
     maxShiftDp: Float
 ): Pair<Float, Float> {
@@ -184,11 +188,25 @@ private fun rememberMotionParallaxOffset(
     val view = LocalView.current
     val density = LocalDensity.current
     val maxShiftPx = remember(density, maxShiftDp) { with(density) { maxShiftDp.dp.toPx() } }
+    val sensitivityPxPerMs2 = remember(density) {
+        with(density) { INERTIA_SENSITIVITY.dp.toPx() }
+    }
 
     var targetOffsetX by remember { mutableFloatStateOf(0f) }
     var targetOffsetY by remember { mutableFloatStateOf(0f) }
+    var lastImpulseAtMs by remember { mutableStateOf(0L) }
 
-    DisposableEffect(enabled, context, lifecycleOwner, maxShiftPx) {
+    // Return target smoothly to exact center (0f, 0f) when no shake impulse occurs for a moment
+    LaunchedEffect(enabled, lastImpulseAtMs) {
+        if (!enabled) return@LaunchedEffect
+        delay(120L)
+        if (System.currentTimeMillis() - lastImpulseAtMs >= 110L) {
+            targetOffsetX = 0f
+            targetOffsetY = 0f
+        }
+    }
+
+    DisposableEffect(enabled, context, lifecycleOwner, maxShiftPx, sensitivityPxPerMs2) {
         if (!enabled) {
             targetOffsetX = 0f
             targetOffsetY = 0f
@@ -196,116 +214,70 @@ private fun rememberMotionParallaxOffset(
         }
 
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val rotationVector = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        val gravity = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
-        val accelerometer = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        val gyro = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val linearAccel = sensorManager?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+        val rawAccel = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val activeSensor = linearAccel ?: rawAccel
 
-        val activeSensor = rotationVector ?: gravity ?: accelerometer ?: gyro
         if (sensorManager == null || activeSensor == null) {
             targetOffsetX = 0f
             targetOffsetY = 0f
             return@DisposableEffect onDispose {}
         }
 
-        var baselinePitch = 0f
-        var baselineRoll = 0f
-        var hasBaseline = false
-        val rotationMatrix = FloatArray(9)
-        val orientationAngles = FloatArray(3)
-
-        var filteredX = 0f
-        var filteredY = 0f
-        var gyroAccumX = 0f
-        var gyroAccumY = 0f
-        var lastGyroTsNs = 0L
+        // High-pass filter state for devices lacking TYPE_LINEAR_ACCELERATION
+        var gravityX = 0f
+        var gravityY = 0f
+        var hasGravitySeed = false
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 val rotation = view.display?.rotation ?: Surface.ROTATION_0
+                val linX: Float
+                val linY: Float
+
                 when (event.sensor.type) {
-                    Sensor.TYPE_ROTATION_VECTOR -> {
-                        SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-                        SensorManager.getOrientation(rotationMatrix, orientationAngles)
-                        val pitch = orientationAngles[1]
-                        val roll = orientationAngles[2]
-                        if (!hasBaseline) {
-                            baselinePitch = pitch
-                            baselineRoll = roll
-                            hasBaseline = true
-                        } else {
-                            // Ultra-gentle baseline drift tracking so holding phone at any angle feels centered
-                            baselinePitch += (pitch - baselinePitch) * 0.008f
-                            baselineRoll += (roll - baselineRoll) * 0.008f
-                        }
-                        val deltaRoll = roll - baselineRoll
-                        val deltaPitch = pitch - baselinePitch
-                        val (rx, ry) = remapMotionAxes(deltaRoll, deltaPitch, rotation)
-                        val (cx, cy) = clampParallaxOffset(
-                            dx = (rx / 0.35f) * maxShiftPx,
-                            dy = (ry / 0.35f) * maxShiftPx,
-                            maxPx = maxShiftPx
-                        )
-                        // Low-pass filter before feeding into very-low-stiffness spring
-                        filteredX += (cx - filteredX) * 0.08f
-                        filteredY += (cy - filteredY) * 0.08f
-                        targetOffsetX = filteredX
-                        targetOffsetY = filteredY
+                    Sensor.TYPE_LINEAR_ACCELERATION -> {
+                        linX = event.values[0]
+                        linY = event.values[1]
                     }
-
-                    Sensor.TYPE_GRAVITY -> {
-                        val gx = event.values[0]
-                        val gy = event.values[1]
-                        val (rx, ry) = remapMotionAxes(gx, gy, rotation)
-                        val (cx, cy) = clampParallaxOffset(
-                            dx = (rx / 5.5f) * maxShiftPx,
-                            dy = -(ry / 5.5f) * maxShiftPx,
-                            maxPx = maxShiftPx
-                        )
-                        filteredX += (cx - filteredX) * 0.08f
-                        filteredY += (cy - filteredY) * 0.08f
-                        targetOffsetX = filteredX
-                        targetOffsetY = filteredY
-                    }
-
                     Sensor.TYPE_ACCELEROMETER -> {
-                        // Strong low-pass filter strips raw accelerometer jitter on mid-range sensors (e.g. SM-A155F)
                         val ax = event.values[0]
                         val ay = event.values[1]
-                        val (rx, ry) = remapMotionAxes(ax, ay, rotation)
-                        val (cx, cy) = clampParallaxOffset(
-                            dx = (rx / 6.5f) * maxShiftPx,
-                            dy = -(ry / 6.5f) * maxShiftPx,
-                            maxPx = maxShiftPx
-                        )
-                        filteredX += (cx - filteredX) * 0.06f
-                        filteredY += (cy - filteredY) * 0.06f
-                        targetOffsetX = filteredX
-                        targetOffsetY = filteredY
-                    }
-
-                    Sensor.TYPE_GYROSCOPE -> {
-                        val dt = if (lastGyroTsNs == 0L) {
-                            0f
-                        } else {
-                            ((event.timestamp - lastGyroTsNs) * 1e-9f).coerceIn(0f, 0.1f)
+                        if (!hasGravitySeed) {
+                            gravityX = ax
+                            gravityY = ay
+                            hasGravitySeed = true
+                            return
                         }
-                        lastGyroTsNs = event.timestamp
-                        if (dt <= 0f) return
-                        val (rx, ry) = remapMotionAxes(event.values[1], event.values[0], rotation)
-                        gyroAccumX = (gyroAccumX + rx * dt * 0.75f) * 0.96f
-                        gyroAccumY = (gyroAccumY + ry * dt * 0.75f) * 0.96f
-                        val (cx, cy) = clampParallaxOffset(
-                            dx = gyroAccumX * maxShiftPx,
-                            dy = gyroAccumY * maxShiftPx,
-                            maxPx = maxShiftPx
-                        )
-                        filteredX += (cx - filteredX) * 0.10f
-                        filteredY += (cy - filteredY) * 0.10f
-                        targetOffsetX = filteredX
-                        targetOffsetY = filteredY
+                        // High-pass filter strips static gravity/tilt so only sudden hand shakes pass through
+                        val alpha = 0.85f
+                        gravityX = alpha * gravityX + (1f - alpha) * ax
+                        gravityY = alpha * gravityY + (1f - alpha) * ay
+                        linX = ax - gravityX
+                        linY = ay - gravityY
                     }
+                    else -> return
                 }
+
+                // Dead-zone suppresses resting sensor noise so background stays still on a table
+                val magX = abs(linX)
+                val magY = abs(linY)
+                if (magX < INERTIA_DEADZONE && magY < INERTIA_DEADZONE) {
+                    targetOffsetX = 0f
+                    targetOffsetY = 0f
+                    return
+                }
+
+                val (dx, dy) = computeInertiaOffset(
+                    linearX = if (magX >= INERTIA_DEADZONE) linX else 0f,
+                    linearY = if (magY >= INERTIA_DEADZONE) linY else 0f,
+                    rotation = rotation,
+                    sensitivityPx = sensitivityPxPerMs2,
+                    maxPx = maxShiftPx
+                )
+                targetOffsetX = dx
+                targetOffsetY = dy
+                lastImpulseAtMs = System.currentTimeMillis()
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -315,12 +287,11 @@ private fun rememberMotionParallaxOffset(
 
         fun register() {
             if (!registered) {
-                lastGyroTsNs = 0L
-                hasBaseline = false
+                hasGravitySeed = false
                 registered = sensorManager.registerListener(
                     listener,
                     activeSensor,
-                    SensorManager.SENSOR_DELAY_UI
+                    SensorManager.SENSOR_DELAY_GAME
                 )
             }
         }
@@ -329,6 +300,8 @@ private fun rememberMotionParallaxOffset(
             if (registered) {
                 sensorManager.unregisterListener(listener)
                 registered = false
+                targetOffsetX = 0f
+                targetOffsetY = 0f
             }
         }
 
@@ -350,25 +323,45 @@ private fun rememberMotionParallaxOffset(
         }
     }
 
-    // Smooth critically damped spring removes remaining micro-jitter for silky flowing parallax
+    // Playful bouncy jelly spring back to center (0f, 0f)
     val smoothX by animateFloatAsState(
         targetValue = if (enabled) targetOffsetX else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessVeryLow
+            dampingRatio = INERTIA_SPRING_DAMPING,
+            stiffness = Spring.StiffnessLow
         ),
-        label = "parallax_offset_x"
+        label = "inertia_jelly_x"
     )
     val smoothY by animateFloatAsState(
         targetValue = if (enabled) targetOffsetY else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessVeryLow
+            dampingRatio = INERTIA_SPRING_DAMPING,
+            stiffness = Spring.StiffnessLow
         ),
-        label = "parallax_offset_y"
+        label = "inertia_jelly_y"
     )
 
     return smoothX to smoothY
+}
+
+/**
+ * Pure helper mapping physical linear acceleration into opposite-direction inertia offsets.
+ * Shake phone left (+ax) -> background shifts right (-dx), then springs back to center.
+ */
+fun computeInertiaOffset(
+    linearX: Float,
+    linearY: Float,
+    rotation: Int,
+    sensitivityPx: Float,
+    maxPx: Float
+): Pair<Float, Float> {
+    val (rx, ry) = remapMotionAxes(linearX, linearY, rotation)
+    // Opposite direction for genuine physical inertia (Y axis inverted relative to screen coordinates)
+    return clampParallaxOffset(
+        dx = -rx * sensitivityPx,
+        dy = ry * sensitivityPx,
+        maxPx = maxPx
+    )
 }
 
 /**
@@ -381,16 +374,12 @@ object MotionParallaxMath {
         else -> "NONE"
     }
 
-    fun detectPreferredMotionSensor(
-        hasRotationVector: Boolean,
-        hasGravity: Boolean,
-        hasAccelerometer: Boolean,
-        hasGyroscope: Boolean
+    fun detectPreferredInertiaSensor(
+        hasLinearAcceleration: Boolean,
+        hasAccelerometer: Boolean
     ): String = when {
-        hasRotationVector -> "ROTATION_VECTOR"
-        hasGravity -> "GRAVITY"
-        hasAccelerometer -> "ACCELEROMETER"
-        hasGyroscope -> "GYROSCOPE"
+        hasLinearAcceleration -> "LINEAR_ACCELERATION"
+        hasAccelerometer -> "ACCELEROMETER_HPF"
         else -> "NONE"
     }
 }
@@ -407,8 +396,11 @@ fun clampParallaxOffset(dx: Float, dy: Float, maxPx: Float): Pair<Float, Float> 
     return dx.coerceIn(-limit, limit) to dy.coerceIn(-limit, limit)
 }
 
-private const val PARALLAX_OVERSCAN_SCALE = 1.09f
-private const val PARALLAX_MAX_SHIFT_DP = 16f
+const val INERTIA_OVERSCAN_SCALE = 1.12f
+const val INERTIA_MAX_SHIFT_DP = 24f
+const val INERTIA_SENSITIVITY = 4.2f
+const val INERTIA_SPRING_DAMPING = 0.45f
+private const val INERTIA_DEADZONE = 0.28f
 
 private fun decodeSampledBitmap(path: String, maxDim: Int): Bitmap? {
     return runCatching {

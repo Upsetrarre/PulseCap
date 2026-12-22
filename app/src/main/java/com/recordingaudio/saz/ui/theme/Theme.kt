@@ -11,6 +11,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.recordingaudio.saz.model.BackgroundTemplate
 import com.recordingaudio.saz.model.BoxColorPreset
@@ -87,8 +88,26 @@ fun resolveBoxSurface(
     )
 }
 
-const val MIN_BOX_BRIGHTNESS = 0.01f
-const val MAX_BOX_BRIGHTNESS = 1.0f
+const val MIN_BOX_BLUR = 0.01f
+const val MAX_BOX_BLUR = 1.0f
+const val DEFAULT_BOX_BLUR = 0.50f
+const val MAX_BOX_BLUR_DP = 24f
+
+// Retained aliases for unit-test compatibility
+const val MIN_BOX_BRIGHTNESS = MIN_BOX_BLUR
+const val MAX_BOX_BRIGHTNESS = MAX_BOX_BLUR
+
+/** Maps Box Blur slider (0.01f..1.0f) linearly to GPU RenderEffect blur radius (0.dp..24.dp). */
+fun boxBlurToDp(blur: Float): Dp {
+    val norm = ((blur - MIN_BOX_BLUR) / (MAX_BOX_BLUR - MIN_BOX_BLUR)).coerceIn(0f, 1f)
+    return (norm * MAX_BOX_BLUR_DP).dp
+}
+
+/** Fallback glass opacity on Android 11- or low-perf mode where GPU RenderEffect blur is unavailable. */
+fun boxBlurToFallbackAlpha(blur: Float): Float {
+    val norm = ((blur - MIN_BOX_BLUR) / (MAX_BOX_BLUR - MIN_BOX_BLUR)).coerceIn(0f, 1f)
+    return 0.38f + norm * 0.52f
+}
 
 data class BoxSurfacePalette(
     val surface: Color,
@@ -186,7 +205,7 @@ fun PulseCapTheme(
         baseOnSecondary = baseScheme.onSurfaceVariant,
         baseOutline = baseScheme.outlineVariant,
         preset = settings.boxColorPreset,
-        brightness = settings.boxBrightness,
+        brightness = settings.boxBlur,
         isCustomBackground = isCustom
     )
 

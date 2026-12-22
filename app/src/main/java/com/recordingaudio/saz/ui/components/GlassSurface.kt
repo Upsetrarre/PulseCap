@@ -5,25 +5,40 @@ import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -35,18 +50,30 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.recordingaudio.saz.ui.theme.DEFAULT_BOX_BLUR
 import com.recordingaudio.saz.ui.theme.OnDarkPrimary
+import com.recordingaudio.saz.ui.theme.boxBlurToDp
+import com.recordingaudio.saz.ui.theme.boxBlurToFallbackAlpha
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Unified dark smoked-glassmorphism design tokens.
@@ -59,7 +86,7 @@ object GlassDefaults {
     val SmokedFillActive = Color(0x8C182438)     // Selected/active glass panel
     val DockFill = Color(0x8A101520)             // ~54% deep liquid-glass capsule fill
     val DockFillFallback = Color(0xD1101520)     // Opaque fallback for low-perf / API < 31
-    val DialogFill = Color(0xBA0F141E)           // Slightly denser smoked-glass for popups/dialogs
+    val DialogFill = Color(0xC20F141E)           // Slightly denser smoked-glass for popups/dialogs
 
     val Border = Color(0x2EFFFFFF)               // Subtle 1dp white glass rim
     val DockBorder = Color(0x38FFFFFF)           // Slightly brighter capsule rim (~22% white)
@@ -68,7 +95,7 @@ object GlassDefaults {
     val ActivePillFill = Color(0x2BFFFFFF)       // Liquid glass active tab pill
     val ActivePillRim = Color(0x47FFFFFF)        // Inner top rim on active pill
 
-    val CardBlurRadius: Dp = 18.dp
+    val CardBlurRadius: Dp = 12.dp
     val DockBlurRadius: Dp = 16.dp
     val CardCornerRadius: Dp = 20.dp
     val HeroCornerRadius: Dp = 24.dp
@@ -85,7 +112,8 @@ class BackdropBlurState(
     val contentLayer: GraphicsLayer? = null,
     val useRealTimeBlur: Boolean = false,
     val lowPerfMode: Boolean = false,
-    val reducedMotion: Boolean = false
+    val reducedMotion: Boolean = false,
+    val boxBlur: Float = DEFAULT_BOX_BLUR
 ) {
     var rootOrigin by mutableStateOf(Offset.Zero)
 }
@@ -119,10 +147,10 @@ fun isSystemReducedMotionEnabled(context: Context): Boolean {
 }
 
 /**
- * Unified dark smoked-glassmorphism container with:
- * - Optional real-time GPU RenderEffect blur (Android 12+ / API 31+) of the background layer
- *   (and optionally the scrolling content layer for the floating dock)
- * - Automatic higher-opacity frosted fallback on Android 11- or low-performance mode
+ * Unified dark smoked-glassmorphism container driven directly by the user's
+ * "Buramkan Kotak" (1%–100%) slider:
+ * - Android 12+ (API 31+): real-time GPU RenderEffect blur (0.dp at 1% .. 24.dp at 100%)
+ * - Android 11- or low-performance mode: maps slider smoothly to glass opacity (0.38..0.90)
  * - Subtle 1dp white border, glossy inner top/bottom glass reflection, and soft shadow
  */
 @Composable
@@ -132,7 +160,7 @@ fun GlassContainer(
     fillColor: Color? = null,
     borderColor: Color = GlassDefaults.Border,
     borderWidth: Dp = 1.dp,
-    blurRadius: Dp = GlassDefaults.CardBlurRadius,
+    blurRadius: Dp? = null,
     shadowElevation: Dp = 10.dp,
     includeContentLayerInBlur: Boolean = false,
     enableRealTimeBlur: Boolean = true,
@@ -141,16 +169,21 @@ fun GlassContainer(
     content: @Composable BoxScope.() -> Unit
 ) {
     val backdrop = LocalBackdropBlurState.current
-    val canBlur = enableRealTimeBlur &&
+    val resolvedBlurRadius = blurRadius ?: boxBlurToDp(backdrop.boxBlur)
+    val supportsGpuBlur = enableRealTimeBlur &&
         backdrop.useRealTimeBlur &&
         !backdrop.lowPerfMode &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop.backgroundLayer != null
+    val shouldDrawBlurEffect = supportsGpuBlur && resolvedBlurRadius >= 0.5.dp
 
-    val resolvedFill = fillColor ?: if (canBlur) {
-        GlassDefaults.SmokedFill
+    val resolvedFill = fillColor ?: if (supportsGpuBlur) {
+        // Keep cards slightly clearer when blur is dialed down near 1%
+        val norm = (resolvedBlurRadius.value / 24f).coerceIn(0f, 1f)
+        Color(0xFF0F141E).copy(alpha = 0.28f + norm * 0.26f)
     } else {
-        GlassDefaults.SmokedFillFallback
+        // Fallback on Android 11- / low-perf mode maps slider directly to smoked-glass opacity
+        Color(0xFF0F141E).copy(alpha = boxBlurToFallbackAlpha(backdrop.boxBlur))
     }
 
     var selfOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -176,13 +209,13 @@ fun GlassContainer(
             .clip(shape)
     ) {
         // Real-time GPU backdrop blur layer (Android 12+ / API 31+)
-        if (canBlur) {
+        if (shouldDrawBlurEffect) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .graphicsLayer {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            val r = blurRadius.toPx().coerceAtLeast(1f)
+                            val r = resolvedBlurRadius.toPx().coerceAtLeast(1f)
                             renderEffect = RenderEffect
                                 .createBlurEffect(r, r, Shader.TileMode.CLAMP)
                                 .asComposeRenderEffect()
@@ -216,7 +249,6 @@ fun GlassContainer(
                     if (showGlossHighlights) {
                         Modifier.drawWithContent {
                             drawContent()
-                            // Soft top inner sheen
                             drawRect(
                                 brush = Brush.verticalGradient(
                                     0.0f to Color(0x1EFFFFFF),
@@ -240,7 +272,7 @@ fun GlassContainer(
 }
 
 /**
- * Convenience smoked-glass card matching the app's unified 18-20dp card styling.
+ * Convenience smoked-glass card following the user's "Buramkan Kotak" blur setting.
  */
 @Composable
 fun GlassCard(
@@ -248,7 +280,7 @@ fun GlassCard(
     shape: Shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
     fillColor: Color? = null,
     borderColor: Color = GlassDefaults.Border,
-    blurRadius: Dp = GlassDefaults.CardBlurRadius,
+    blurRadius: Dp? = null,
     shadowElevation: Dp = 10.dp,
     enableRealTimeBlur: Boolean = true,
     content: @Composable BoxScope.() -> Unit
@@ -285,6 +317,167 @@ fun GlassSubtleBox(
     ) {
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             content()
+        }
+    }
+}
+
+/**
+ * Animated dark smoked-glass popup dialog with spring scale (0.85f -> 1.0f) + fade.
+ * Respects reduced-motion settings automatically.
+ */
+@Composable
+fun GlassAnimatedPopupDialog(
+    onDismissRequest: () -> Unit,
+    transformOrigin: TransformOrigin = TransformOrigin(0.5f, 0.35f),
+    content: @Composable () -> Unit
+) {
+    val reducedMotion = LocalReducedMotion.current
+    var visible by remember { mutableStateOf(reducedMotion) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        visible = true
+    }
+
+    fun dismissWithAnimation() {
+        if (reducedMotion) {
+            onDismissRequest()
+            return
+        }
+        scope.launch {
+            visible = false
+            delay(170L)
+            onDismissRequest()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { dismissWithAnimation() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = if (reducedMotion) {
+                    fadeIn(snap())
+                } else {
+                    fadeIn(tween(190)) + scaleIn(
+                        initialScale = 0.85f,
+                        transformOrigin = transformOrigin,
+                        animationSpec = spring(
+                            dampingRatio = 0.65f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+                },
+                exit = if (reducedMotion) {
+                    fadeOut(snap())
+                } else {
+                    fadeOut(tween(140)) + scaleOut(
+                        targetScale = 0.85f,
+                        transformOrigin = transformOrigin,
+                        animationSpec = spring(
+                            dampingRatio = 0.65f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+                }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .shadow(22.dp, RoundedCornerShape(GlassDefaults.DialogCornerRadius))
+                        .clip(RoundedCornerShape(GlassDefaults.DialogCornerRadius))
+                        .background(GlassDefaults.DialogFill, RoundedCornerShape(GlassDefaults.DialogCornerRadius))
+                        .border(BorderStroke(1.dp, GlassDefaults.Border), RoundedCornerShape(GlassDefaults.DialogCornerRadius))
+                ) {
+                    CompositionLocalProvider(LocalContentColor provides OnDarkPrimary) {
+                        content()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Tactile jelly-press container for popup tool items:
+ * - Scales down to 0.92f while pressed
+ * - Bounces back to 1.0f with Spring.DampingRatioLowBouncy
+ * - Flashes a crisp white translucent glass highlight before firing [onClick]
+ */
+@Composable
+fun JellyPressBox(
+    enabled: Boolean = true,
+    shape: Shape = RoundedCornerShape(14.dp),
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val reducedMotion = LocalReducedMotion.current
+    var pressed by remember { mutableStateOf(false) }
+    var flashActive by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !reducedMotion) 0.92f else 1.0f,
+        animationSpec = if (reducedMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        },
+        label = "jelly_press_scale"
+    )
+    val flashAlpha by animateFloatAsState(
+        targetValue = if (flashActive && enabled) 0.28f else 0f,
+        animationSpec = if (reducedMotion) snap() else tween(if (flashActive) 65 else 160),
+        label = "jelly_press_flash"
+    )
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .semantics { role = Role.Button }
+            .pointerInput(enabled, reducedMotion) {
+                if (!enabled) return@pointerInput
+                detectTapGestures(
+                    onPress = {
+                        pressed = true
+                        flashActive = true
+                        val released = tryAwaitRelease()
+                        pressed = false
+                        if (released) {
+                            scope.launch {
+                                if (!reducedMotion) delay(90L)
+                                flashActive = false
+                                onClick()
+                            }
+                        } else {
+                            flashActive = false
+                        }
+                    }
+                )
+            }
+    ) {
+        content()
+        if (flashAlpha > 0.005f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color.White.copy(alpha = flashAlpha), shape)
+            )
         }
     }
 }

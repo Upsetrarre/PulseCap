@@ -1,14 +1,14 @@
 package com.recordingaudio.saz.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -18,7 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,40 +35,56 @@ fun AudioQualityDialog(
     onSelect: (AudioQualityPreset) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    GlassAnimatedPopupDialog(
         onDismissRequest = onDismiss,
-        containerColor = GlassDefaults.DialogFill,
-        shape = RoundedCornerShape(GlassDefaults.DialogCornerRadius),
-        title = { Text("Audio Quality & Codec") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Each option uses real encoding verified on this device. Extensions always match the actual encoded format.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        transformOrigin = TransformOrigin(0.75f, 0.2f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Audio Quality & Codec",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "Each option uses real encoding verified on this device. Extensions always match the actual encoded format.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 AudioQualityPreset.entries.forEach { preset ->
                     val cap = capabilities.firstOrNull { it.preset == preset }
                     val supported = cap?.isSupported ?: true
                     val selected = selectedPreset == preset
+                    val shape = RoundedCornerShape(14.dp)
 
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        } else {
-                            GlassDefaults.SmokedFillSubtle
-                        },
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (selected) MaterialTheme.colorScheme.primary else GlassDefaults.Border
-                        ),
+                    JellyPressBox(
+                        enabled = supported,
+                        shape = shape,
+                        onClick = { onSelect(preset) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .alpha(if (supported) 1f else 0.55f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(enabled = supported) { onSelect(preset) }
+                            .background(
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                } else {
+                                    GlassDefaults.SmokedFillSubtle
+                                },
+                                shape = shape
+                            )
+                            .border(
+                                BorderStroke(
+                                    width = 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else GlassDefaults.Border
+                                ),
+                                shape = shape
+                            )
                             .testTag("quality_option_${preset.name.lowercase()}")
                     ) {
                         Row(
@@ -132,11 +148,15 @@ fun AudioQualityDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Done")
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text("Done")
+                }
             }
         }
-    )
+    }
 }

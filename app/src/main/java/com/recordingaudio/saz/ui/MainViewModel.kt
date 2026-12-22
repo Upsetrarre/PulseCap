@@ -349,9 +349,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setBoxBrightness(brightness: Float) {
+    fun setBoxBlur(blur: Float) {
         viewModelScope.launch {
-            app.settingsRepository.setBoxBrightness(brightness)
+            app.settingsRepository.setBoxBlur(blur)
         }
     }
 

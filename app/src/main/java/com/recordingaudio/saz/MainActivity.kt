@@ -463,14 +463,16 @@ private fun PulseCapRoot(
         backgroundLayer,
         contentLayer,
         settings.lowPerformanceVisualizer,
-        reducedMotion
+        reducedMotion,
+        settings.boxBlur
     ) {
         BackdropBlurState(
             backgroundLayer = backgroundLayer,
             contentLayer = contentLayer,
             useRealTimeBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !settings.lowPerformanceVisualizer,
             lowPerfMode = settings.lowPerformanceVisualizer,
-            reducedMotion = reducedMotion
+            reducedMotion = reducedMotion,
+            boxBlur = settings.boxBlur
         )
     }
 
@@ -604,7 +606,7 @@ private fun PulseCapRoot(
                             onRemoveCustomImage = { viewModel.removeCustomBackground() },
                             onBlurChange = { viewModel.setBackgroundBlur(it) },
                             onSelectBoxColorPreset = { viewModel.setBoxColorPreset(it) },
-                            onBoxBrightnessChange = { viewModel.setBoxBrightness(it) },
+                            onBoxBlurChange = { viewModel.setBoxBlur(it) },
                             onSelectAnimation = { viewModel.setAnimationPreset(it) },
                             onToggleLowPerfVisualizer = { viewModel.setLowPerformanceVisualizer(it) },
                             onUpdateVisualization = { viewModel.updateVisualizationSettings(it) },

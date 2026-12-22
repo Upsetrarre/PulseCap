@@ -101,7 +101,7 @@ fun SettingsScreen(
     onRemoveCustomImage: () -> Unit,
     onBlurChange: (Int) -> Unit,
     onSelectBoxColorPreset: (BoxColorPreset) -> Unit,
-    onBoxBrightnessChange: (Float) -> Unit,
+    onBoxBlurChange: (Float) -> Unit,
     onSelectAnimation: (AnimationPreset) -> Unit,
     onToggleLowPerfVisualizer: (Boolean) -> Unit,
     onUpdateVisualization: (VisualizationSettings) -> Unit,
@@ -148,11 +148,11 @@ fun SettingsScreen(
     var pendingBoxColorPreset by remember(settings.boxColorPreset) {
         mutableStateOf(settings.boxColorPreset)
     }
-    var pendingBoxBrightness by remember(settings.boxBrightness) {
-        mutableFloatStateOf(settings.boxBrightness)
+    var pendingBoxBlur by remember(settings.boxBlur) {
+        mutableFloatStateOf(settings.boxBlur)
     }
     val hasPendingBoxStyleChanges = pendingBoxColorPreset != settings.boxColorPreset ||
-        abs(pendingBoxBrightness - settings.boxBrightness) > 0.005f
+        abs(pendingBoxBlur - settings.boxBlur) > 0.005f
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -348,23 +348,23 @@ fun SettingsScreen(
                 )
             }
 
-            // Box Color & Brightness (1%–100%, staged until Done / Selesai)
+            // Box Color & Blur (1%–100% -> 0..24dp, staged until Done / Selesai)
             item(key = "box_style") {
                 BoxStyleSettingsCard(
                     selectedPreset = pendingBoxColorPreset,
-                    brightness = pendingBoxBrightness,
+                    brightness = pendingBoxBlur,
                     isCustomBackground = settings.backgroundTemplate == BackgroundTemplate.CUSTOM &&
                         settings.customBackgroundPath != null,
                     hasPendingChanges = hasPendingBoxStyleChanges,
                     onSelectPreset = { pendingBoxColorPreset = it },
-                    onBrightnessChange = { pendingBoxBrightness = it },
+                    onBrightnessChange = { pendingBoxBlur = it },
                     onApply = {
                         onSelectBoxColorPreset(pendingBoxColorPreset)
-                        onBoxBrightnessChange(pendingBoxBrightness)
+                        onBoxBlurChange(pendingBoxBlur)
                     },
                     onCancel = {
                         pendingBoxColorPreset = settings.boxColorPreset
-                        pendingBoxBrightness = settings.boxBrightness
+                        pendingBoxBlur = settings.boxBlur
                     }
                 )
             }

@@ -30,6 +30,9 @@ import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.dynamicanimation.animation.DynamicAnimation
+import androidx.dynamicanimation.animation.SpringAnimation
+import androidx.dynamicanimation.animation.SpringForce
 import com.recordingaudio.saz.MainActivity
 import com.recordingaudio.saz.logging.LogManager
 import com.recordingaudio.saz.model.AnimationPreset
@@ -831,6 +834,7 @@ class FloatingControlManager(
         }
 
         val timing = animationTimingForPreset(lastSnapshot.animationPreset)
+        val reducedMotion = lastSnapshot.animationPreset.reducedMotion || isSystemReducedMotion()
         val actionButtons = listOf(btnStartResume, btnPause, btnStop, btnWaveform)
         actionButtons.forEachIndexed { idx, btn ->
             val (ox, oy) = offsets[idx]
@@ -843,8 +847,12 @@ class FloatingControlManager(
                 topMargin = targetY
             }
             btn.elevation = dp(12).toFloat()
-            btn.scaleX = timing.startScale
-            btn.scaleY = timing.startScale
+            // Anchor transform origin toward the trigger bubble side
+            btn.pivotX = if (isRightSide) btnHitSizePx.toFloat() else 0f
+            btn.pivotY = btnHitSizePx * 0.5f
+            btn.reducedMotion = reducedMotion
+            btn.scaleX = if (reducedMotion) 1f else 0.85f
+            btn.scaleY = if (reducedMotion) 1f else 0.85f
             btn.alpha = 0f
             menuContainer.addView(btn)
             btn.bringToFront()
@@ -883,23 +891,40 @@ class FloatingControlManager(
         logManager.log(
             LogSeverity.INFO,
             "Overlay",
-            "Radial menu opened (rightSide=$isRightSide, anim=${lastSnapshot.animationPreset.name}, ${timing.openDurationMs}ms)"
+            "Radial menu opened (rightSide=$isRightSide, anim=${lastSnapshot.animationPreset.name}, spring=0.65f)"
         )
 
-        val interp = if (timing.overshoot) OvershootInterpolator(1.08f) else DecelerateInterpolator()
         anchorView.alpha = 0f
-        anchorView.animate().alpha(1f).setDuration((timing.openDurationMs * 0.7f).toLong().coerceAtLeast(45L)).start()
+        anchorView.animate()
+            .alpha(1f)
+            .setDuration(if (reducedMotion) 60L else 150L)
+            .start()
         actionButtons.forEachIndexed { idx, btn ->
+            val targetAlpha = if (btn.isEnabled) 1f else 0.55f
             btn.animate()
-                .scaleX(1f)
-                .scaleY(1f)
-                .alpha(if (btn.isEnabled) 1f else 0.55f)
-                .setStartDelay(idx * timing.staggerMs)
-                .setDuration(timing.openDurationMs)
-                .setInterpolator(interp)
+                .alpha(targetAlpha)
+                .setStartDelay(if (reducedMotion) 0L else idx * timing.staggerMs)
+                .setDuration(if (reducedMotion) 75L else 185L)
+                .setInterpolator(DecelerateInterpolator())
                 .start()
+            if (!reducedMotion) {
+                btn.animateScaleSpring(
+                    targetScale = 1.0f,
+                    dampingRatio = 0.65f,
+                    stiffness = 400f,
+                    startDelayMs = idx * timing.staggerMs
+                )
+            }
         }
     }
+
+    private fun isSystemReducedMotion(): Boolean = runCatching {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) <= 0.01f
+    }.getOrDefault(false)
 
     fun collapseMenu(animated: Boolean = true) {
         val mv = menuView
@@ -912,7 +937,7 @@ class FloatingControlManager(
         }
         val buttons = listOfNotNull(startResumeBtn, pauseBtn, stopBtn, waveformBtn)
         if (!animated || isDisposed || mv == null) {
-            buttons.forEach { it.animate().cancel() }
+            buttons.forEach { it.cancelAllAnimations() }
             mv?.animate()?.cancel()
             finalizeCollapseImmediate()
             return
@@ -920,21 +945,29 @@ class FloatingControlManager(
         if (isCollapsing) return
         isCollapsing = true
         val timing = animationTimingForPreset(lastSnapshot.animationPreset)
+        val reducedMotion = lastSnapshot.animationPreset.reducedMotion || isSystemReducedMotion()
         buttons.forEachIndexed { idx, btn ->
-            btn.animate().cancel()
+            btn.cancelAllAnimations()
+            val delayMs = if (reducedMotion || timing.staggerMs == 0L) 0L else (buttons.size - 1 - idx) * (timing.staggerMs / 2L)
             btn.animate()
-                .scaleX(timing.startScale)
-                .scaleY(timing.startScale)
                 .alpha(0f)
-                .setStartDelay(if (timing.staggerMs > 0L) (buttons.size - 1 - idx) * (timing.staggerMs / 2L) else 0L)
-                .setDuration(timing.closeDurationMs)
+                .setStartDelay(delayMs)
+                .setDuration(if (reducedMotion) 60L else timing.closeDurationMs)
                 .setInterpolator(DecelerateInterpolator())
                 .start()
+            if (!reducedMotion) {
+                btn.animateScaleSpring(
+                    targetScale = 0.85f,
+                    dampingRatio = 0.65f,
+                    stiffness = 400f,
+                    startDelayMs = delayMs
+                )
+            }
         }
         mv.animate().cancel()
         mv.animate()
             .alpha(0f)
-            .setDuration(timing.closeDurationMs + timing.staggerMs)
+            .setDuration((if (reducedMotion) 65L else timing.closeDurationMs) + timing.staggerMs)
             .withEndAction { finalizeCollapseImmediate() }
             .start()
     }
@@ -1409,9 +1442,22 @@ private class CircularActionButton(
     private val onTap: () -> Unit
 ) : FrameLayout(context) {
 
+    var reducedMotion: Boolean = false
+
     private val bg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private val flashBg = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.WHITE)
+    }
     private val circleVisual = FrameLayout(context)
+    private val glassFlashView = View(context)
     private val iconView = OverlayIconView(context, kind)
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var openScaleX: SpringAnimation? = null
+    private var openScaleY: SpringAnimation? = null
+    private var pressScaleX: SpringAnimation? = null
+    private var pressScaleY: SpringAnimation? = null
+    private var pendingTapRunnable: Runnable? = null
 
     init {
         isClickable = true
@@ -1430,6 +1476,15 @@ private class CircularActionButton(
         iconView.isClickable = false
         iconView.isFocusable = false
         circleVisual.addView(iconView, LayoutParams(iconSize, iconSize, Gravity.CENTER))
+
+        glassFlashView.apply {
+            layoutParams = LayoutParams(visualSizePx, visualSizePx, Gravity.CENTER)
+            background = flashBg
+            alpha = 0f
+            isClickable = false
+            isFocusable = false
+        }
+        circleVisual.addView(glassFlashView)
         addView(circleVisual)
 
         setOnClickListener {
@@ -1437,6 +1492,117 @@ private class CircularActionButton(
                 onTap()
             }
         }
+    }
+
+    fun animateScaleSpring(
+        targetScale: Float,
+        dampingRatio: Float,
+        stiffness: Float,
+        startDelayMs: Long = 0L
+    ) {
+        val runSpring = {
+            openScaleX?.cancel()
+            openScaleY?.cancel()
+            openScaleX = SpringAnimation(this, DynamicAnimation.SCALE_X, targetScale).apply {
+                spring = SpringForce(targetScale).apply {
+                    this.dampingRatio = dampingRatio
+                    this.stiffness = stiffness
+                }
+                start()
+            }
+            openScaleY = SpringAnimation(this, DynamicAnimation.SCALE_Y, targetScale).apply {
+                spring = SpringForce(targetScale).apply {
+                    this.dampingRatio = dampingRatio
+                    this.stiffness = stiffness
+                }
+                start()
+            }
+        }
+        if (startDelayMs > 0L) {
+            uiHandler.postDelayed(runSpring, startDelayMs)
+        } else {
+            runSpring()
+        }
+    }
+
+    private fun springVisualPress(
+        targetScale: Float,
+        dampingRatio: Float,
+        stiffness: Float
+    ) {
+        pressScaleX?.cancel()
+        pressScaleY?.cancel()
+        if (reducedMotion) {
+            circleVisual.scaleX = targetScale
+            circleVisual.scaleY = targetScale
+            return
+        }
+        pressScaleX = SpringAnimation(circleVisual, DynamicAnimation.SCALE_X, targetScale).apply {
+            spring = SpringForce(targetScale).apply {
+                this.dampingRatio = dampingRatio
+                this.stiffness = stiffness
+            }
+            start()
+        }
+        pressScaleY = SpringAnimation(circleVisual, DynamicAnimation.SCALE_Y, targetScale).apply {
+            spring = SpringForce(targetScale).apply {
+                this.dampingRatio = dampingRatio
+                this.stiffness = stiffness
+            }
+            start()
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                springVisualPress(0.92f, SpringForce.DAMPING_RATIO_NO_BOUNCY, SpringForce.STIFFNESS_MEDIUM)
+                glassFlashView.animate().cancel()
+                glassFlashView.animate().alpha(0.24f).setDuration(if (reducedMotion) 20L else 60L).start()
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val inside = event.x >= -12f && event.x <= width + 12f &&
+                    event.y >= -12f && event.y <= height + 12f
+                springVisualPress(1.0f, SpringForce.DAMPING_RATIO_LOW_BOUNCY, SpringForce.STIFFNESS_MEDIUM)
+                glassFlashView.animate().cancel()
+                if (inside) {
+                    glassFlashView.alpha = 0.45f
+                    glassFlashView.animate().alpha(0f).setDuration(if (reducedMotion) 40L else 160L).start()
+                    pendingTapRunnable?.let { uiHandler.removeCallbacks(it) }
+                    if (reducedMotion) {
+                        performClick()
+                    } else {
+                        val r = Runnable { performClick() }
+                        pendingTapRunnable = r
+                        uiHandler.postDelayed(r, 95L)
+                    }
+                } else {
+                    glassFlashView.animate().alpha(0f).setDuration(90L).start()
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                springVisualPress(1.0f, SpringForce.DAMPING_RATIO_LOW_BOUNCY, SpringForce.STIFFNESS_MEDIUM)
+                glassFlashView.animate().cancel()
+                glassFlashView.animate().alpha(0f).setDuration(90L).start()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    fun cancelAllAnimations() {
+        animate().cancel()
+        openScaleX?.cancel()
+        openScaleY?.cancel()
+        pressScaleX?.cancel()
+        pressScaleY?.cancel()
+        glassFlashView.animate().cancel()
+        uiHandler.removeCallbacksAndMessages(null)
+        pendingTapRunnable = null
     }
 
     fun setVisualState(

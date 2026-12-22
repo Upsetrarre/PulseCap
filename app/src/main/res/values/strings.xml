@@ -26,10 +26,10 @@
     <string name="settings_title">Settings</string>
     <string name="settings_language_title">Language</string>
     <string name="settings_language_subtitle">Choose app display language (English / Bahasa Indonesia)</string>
-    <string name="settings_box_style_title">Box Color &amp; Brightness</string>
-    <string name="settings_box_style_subtitle">Customize card surface color and brightness across the app</string>
-    <string name="settings_box_brightness">Box Brightness</string>
-    <string name="settings_box_preview">Preview Card Surface</string>
+    <string name="settings_box_style_title">Box Color &amp; Blur</string>
+    <string name="settings_box_style_subtitle" formatted="false">Customize card surface color and glass blur (1%–100%)</string>
+    <string name="settings_box_brightness">Box Blur</string>
+    <string name="settings_box_preview">Preview Glass Surface</string>
     <string name="settings_animations_title">Animations</string>
     <string name="settings_animations_subtitle">Controls waveform FPS and popup menu open/close animations</string>
     <string name="settings_scaling_title">UI Scaling / DPI</string>

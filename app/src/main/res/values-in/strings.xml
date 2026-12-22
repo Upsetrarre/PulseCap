@@ -26,10 +26,10 @@
     <string name="settings_title">Pengaturan</string>
     <string name="settings_language_title">Bahasa</string>
     <string name="settings_language_subtitle">Pilih bahasa tampilan aplikasi (English / Bahasa Indonesia)</string>
-    <string name="settings_box_style_title">Warna &amp; Kecerahan Kotak</string>
-    <string name="settings_box_style_subtitle">Atur warna permukaan dan kecerahan kotak kartu di seluruh aplikasi</string>
-    <string name="settings_box_brightness">Kecerahan Kotak</string>
-    <string name="settings_box_preview">Pratinjau Warna Kotak</string>
+    <string name="settings_box_style_title">Warna &amp; Buramkan Kotak</string>
+    <string name="settings_box_style_subtitle" formatted="false">Atur warna permukaan dan tingkat buram kaca kotak (1%–100%)</string>
+    <string name="settings_box_brightness">Buramkan Kotak</string>
+    <string name="settings_box_preview">Pratinjau Kaca Kotak</string>
     <string name="settings_animations_title">Animasi &amp; Hemat Daya</string>
     <string name="settings_animations_subtitle">Mengatur FPS waveform serta animasi buka/tutup popup sesuai hemat daya</string>
     <string name="settings_scaling_title">Skala UI / DPI</string>

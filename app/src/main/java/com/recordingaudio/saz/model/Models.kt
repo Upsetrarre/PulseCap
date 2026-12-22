@@ -322,7 +322,7 @@ data class UserSettings(
     val customBackgroundPath: String? = null,
     val backgroundBlurPercent: Int = 25,
     val boxColorPreset: BoxColorPreset = BoxColorPreset.DEFAULT,
-    val boxBrightness: Float = 0.85f,
+    val boxBlur: Float = 0.50f,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val animationPreset: AnimationPreset = AnimationPreset.BETTER,
     val audioQualityPreset: AudioQualityPreset = AudioQualityPreset.LOSSLESS,

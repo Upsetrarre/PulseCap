@@ -48,10 +48,13 @@ import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.BoxColorPreset
 import com.recordingaudio.saz.model.UpdateCheckResult
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
-import com.recordingaudio.saz.ui.theme.MAX_BOX_BRIGHTNESS
-import com.recordingaudio.saz.ui.theme.MIN_BOX_BRIGHTNESS
+import com.recordingaudio.saz.ui.theme.MAX_BOX_BLUR
+import com.recordingaudio.saz.ui.theme.MIN_BOX_BLUR
 import com.recordingaudio.saz.ui.theme.StatusEmerald
+import com.recordingaudio.saz.ui.theme.boxBlurToDp
+import com.recordingaudio.saz.ui.theme.boxBlurToFallbackAlpha
 import com.recordingaudio.saz.ui.theme.resolveBoxSurface
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -128,7 +131,8 @@ fun BoxStyleSettingsCard(
     modifier: Modifier = Modifier
 ) {
     val iconSize = (22f * LocalAppScaling.current.appIconScale).dp
-    val clampedBrightness = brightness.coerceIn(MIN_BOX_BRIGHTNESS, MAX_BOX_BRIGHTNESS)
+    val clampedBlur = brightness.coerceIn(MIN_BOX_BLUR, MAX_BOX_BLUR)
+    val previewBlurDp = boxBlurToDp(clampedBlur)
     val previewPalette = resolveBoxSurface(
         baseSurface = MaterialTheme.colorScheme.surface,
         baseSurfaceHigh = MaterialTheme.colorScheme.surfaceVariant,
@@ -136,7 +140,7 @@ fun BoxStyleSettingsCard(
         baseOnSecondary = MaterialTheme.colorScheme.onSurfaceVariant,
         baseOutline = MaterialTheme.colorScheme.outlineVariant,
         preset = selectedPreset,
-        brightness = clampedBrightness,
+        brightness = clampedBlur,
         isCustomBackground = isCustomBackground
     )
 
@@ -176,11 +180,17 @@ fun BoxStyleSettingsCard(
                 }
             }
 
-            // Live mini preview box reflecting the PENDING preset & brightness (1%–100%)
-            Surface(
+            // Live mini preview box reflecting the PENDING preset & blur (1%–100% -> 0..24dp)
+            GlassContainer(
                 shape = RoundedCornerShape(12.dp),
-                color = previewPalette.surface,
-                border = BorderStroke(1.dp, previewPalette.outlineVariant),
+                fillColor = if (selectedPreset == BoxColorPreset.DEFAULT) {
+                    Color(0xFF0F141E).copy(alpha = boxBlurToFallbackAlpha(clampedBlur) * 0.85f)
+                } else {
+                    previewPalette.surface
+                },
+                borderColor = GlassDefaults.Border,
+                blurRadius = previewBlurDp,
+                shadowElevation = 0.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -196,7 +206,7 @@ fun BoxStyleSettingsCard(
                         color = previewPalette.onSurface
                     )
                     Text(
-                        text = "${selectedPreset.label} · ${(clampedBrightness * 100f).roundToInt()}%",
+                        text = "${selectedPreset.label} · ${(clampedBlur * 100f).roundToInt()}% (${String.format(Locale.US, "%.0f", previewBlurDp.value)} dp)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -245,18 +255,18 @@ fun BoxStyleSettingsCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${(clampedBrightness * 100f).roundToInt()}%",
+                    text = "${(clampedBlur * 100f).roundToInt()}% · ${String.format(Locale.US, "%.1f", previewBlurDp.value)} dp",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
             Slider(
-                value = clampedBrightness,
-                onValueChange = { onBrightnessChange(it.coerceIn(MIN_BOX_BRIGHTNESS, MAX_BOX_BRIGHTNESS)) },
-                valueRange = MIN_BOX_BRIGHTNESS..MAX_BOX_BRIGHTNESS,
+                value = clampedBlur,
+                onValueChange = { onBrightnessChange(it.coerceIn(MIN_BOX_BLUR, MAX_BOX_BLUR)) },
+                valueRange = MIN_BOX_BLUR..MAX_BOX_BLUR,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("box_brightness_slider")
+                    .testTag("box_blur_slider")
             )
 
             if (hasPendingChanges) {
