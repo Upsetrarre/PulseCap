@@ -1,6 +1,6 @@
 # Audio Recording
 
-![Version](https://img.shields.io/badge/version-v0.2.4_(Build_20)-2dd4bf)
+![Version](https://img.shields.io/badge/version-v0.2.5_(Build_21)-2dd4bf)
 ![Platform](https://img.shields.io/badge/Android-10%2B_for_internal_capture-38bdf8)
 ![ABI](https://img.shields.io/badge/ABI-arm64--v8a-64748b)
 ![License](https://img.shields.io/badge/license-MIT-34d399)
@@ -22,7 +22,7 @@ Audio Recording captures internal playback audio directly from supported Android
 
 ## Screenshots
 
-> Physical device screenshots for **v0.2.4 (Build 20)** can be added under `docs/screenshots/` after on-device verification.
+> Physical device screenshots for **v0.2.5 (Build 21)** can be added under `docs/screenshots/` after on-device verification.
 
 ## Requirements
 
@@ -34,7 +34,7 @@ Audio Recording captures internal playback audio directly from supported Android
 ## Installation
 
 1. Open [GitHub Releases](https://github.com/Upsetrarre/Unknown/releases).
-2. Download the latest `AudioRecording-v0.2.4-build-20.apk`.
+2. Download the latest `AudioRecording-v0.2.5-build-21.apk`.
 3. Install the APK on your `arm64-v8a` Android device.
 4. Grant the requested permissions when prompted for internal capture.
 
@@ -63,6 +63,7 @@ Audio Recording captures internal playback audio directly from supported Android
 
 Release format: `v{versionName} (Build {versionCode})` — matching `app/build.gradle.kts` and GitHub Actions artifacts. See [CHANGELOG.md](CHANGELOG.md).
 
+- **v0.2.5 (Build 21)** — Multi-threaded audio pipeline (~800 ms ring buffer + urgent reader + dedicated encoder thread), faster FLAC/Opus encoding, 3-tab bottom navigation (**Home**, **Saved Audio**, **Settings**), 1%–100% box brightness with staged **Done / Cancel** confirm for blur & box style, GPU sensor parallax background for custom images, and non-overwriting GitHub release tags.
 - **v0.2.4 (Build 20)** — Stable-readiness release: 5-min idle auto-stop state machine, developer logging (default OFF, max 5 files / 2 MB), global crash handler, `.zip`/`.txt` bug reports, storage check & warning, rotation handling, privacy & permission disclosures, and updated docs.
 
 ## Build from Source
