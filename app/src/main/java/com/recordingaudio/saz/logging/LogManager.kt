@@ -86,6 +86,7 @@ class LogManager(
             LogSeverity.ERROR -> Log.e(logTag, sanitizedMsg)
             LogSeverity.WARN -> Log.w(logTag, sanitizedMsg)
             LogSeverity.INFO -> Log.i(logTag, sanitizedMsg)
+            LogSeverity.DEBUG -> Log.d(logTag, sanitizedMsg)
         }
         scope.launch {
             if (!loggingEnabled) return@launch
