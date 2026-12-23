@@ -420,5 +420,11 @@ private fun legacySoftBlur(source: Bitmap, blurPercent: Int): Bitmap {
     val smallW = max(12, (source.width * factor * 0.35f).roundToInt())
     val smallH = max(12, (source.height * factor * 0.35f).roundToInt())
     val small = Bitmap.createScaledBitmap(source, smallW, smallH, true)
-    return Bitmap.createScaledBitmap(small, source.width, source.height, true)
+    return try {
+        Bitmap.createScaledBitmap(small, source.width, source.height, true)
+    } finally {
+        if (small != source && !small.isRecycled) {
+            small.recycle()
+        }
+    }
 }

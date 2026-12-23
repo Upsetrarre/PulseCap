@@ -8,7 +8,10 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.recordingaudio.saz.model.LogEntity
 import com.recordingaudio.saz.model.RecordingEntity
 import kotlinx.coroutines.flow.Flow
@@ -32,11 +35,22 @@ interface RecordingDao {
 
     @Query("DELETE FROM recordings WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Transaction
+    suspend fun upsertByUri(entity: RecordingEntity): Long {
+        val existing = getByUri(entity.uriString)
+        return if (existing != null) {
+            update(entity.copy(id = existing.id))
+            existing.id
+        } else {
+            insert(entity)
+        }
+    }
 }
 
 @Dao
 interface LogDao {
-    @Query("SELECT * FROM diagnostic_logs ORDER BY timestampMs DESC LIMIT 500")
+    @Query("SELECT * FROM diagnostic_logs ORDER BY timestampMs DESC LIMIT 2000")
     fun observeLatest(): Flow<List<LogEntity>>
 
     @Query("SELECT * FROM diagnostic_logs ORDER BY timestampMs ASC")
@@ -54,7 +68,7 @@ interface LogDao {
 
 @Database(
     entities = [RecordingEntity::class, LogEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -65,13 +79,25 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var instance: AppDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DELETE FROM recordings WHERE id NOT IN (SELECT MIN(id) FROM recordings GROUP BY uriString)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_recordings_uriString ON recordings(uriString)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_recordings_createdAtMs ON recordings(createdAtMs)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_diagnostic_logs_timestampMs ON diagnostic_logs(timestampMs)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "pulsecap_local.db"
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
         }
     }

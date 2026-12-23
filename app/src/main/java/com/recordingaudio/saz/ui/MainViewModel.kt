@@ -109,26 +109,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     var hasAttemptedAutoPreview: Boolean = false
     var userDeclinedProjection: Boolean = false
+    var pendingExportRecording: RecordingEntity? = null
 
     init {
-        refreshCodecCapabilities()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                _codecCapabilities.value = app.encoderManager.probeCapabilities()
+                _storageInfo.value = app.fileManager.getStorageInfo()
+                _pendingCrashReport.value = CrashHandler.readLastCrash(app)
+            }
+        }
         refreshPermissions()
-        refreshStorageInfo()
-        checkPendingCrash()
         maybeAutoCheckUpdates()
     }
 
     fun checkPendingCrash() {
-        _pendingCrashReport.value = CrashHandler.readLastCrash(app)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _pendingCrashReport.value = CrashHandler.readLastCrash(app)
+        }
     }
 
     fun dismissPendingCrash() {
-        CrashHandler.clearPendingCrash(app)
-        _pendingCrashReport.value = null
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            CrashHandler.clearPendingCrash(app)
+            _pendingCrashReport.value = null
+        }
     }
 
     fun refreshStorageInfo() {
-        _storageInfo.value = app.fileManager.getStorageInfo()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _storageInfo.value = app.fileManager.getStorageInfo()
+        }
     }
 
     fun hasEnoughStorageForRecording(): Boolean {
@@ -160,7 +171,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshCodecCapabilities() {
-        _codecCapabilities.value = app.encoderManager.probeCapabilities()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _codecCapabilities.value = app.encoderManager.probeCapabilities()
+        }
     }
 
     fun refreshPermissions() {
@@ -361,9 +374,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    @Volatile
+    private var latestEditedRepo: String? = null
+
     fun setUpdateRepo(repo: String) {
+        latestEditedRepo = repo.trim()
         viewModelScope.launch {
-            app.settingsRepository.setUpdateRepo(repo)
+            runCatching { app.settingsRepository.setUpdateRepo(repo) }
         }
     }
 
@@ -382,46 +399,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun maybeAutoCheckUpdates() {
         viewModelScope.launch {
-            val saved = app.settingsRepository.getCurrent()
-            if (!saved.autoCheckUpdates) return@launch
-            val now = System.currentTimeMillis()
-            if (now - saved.lastUpdateCheckMs < UpdateChecker.AUTO_CHECK_COOLDOWN_MS) {
-                val known = saved.latestKnownVersion
-                if (!known.isNullOrBlank() && UpdateChecker.isNewerVersion(known, BuildConfig.VERSION_NAME)) {
-                    _updateState.value = UpdateCheckResult(
-                        currentVersion = BuildConfig.VERSION_NAME,
-                        latestVersion = known,
-                        releaseUrl = saved.latestReleaseUrl,
-                        isUpdateAvailable = true,
-                        checkedAtMs = saved.lastUpdateCheckMs
-                    )
+            runCatching {
+                val saved = app.settingsRepository.getCurrent()
+                if (!saved.autoCheckUpdates) return@launch
+                val now = System.currentTimeMillis()
+                if (now - saved.lastUpdateCheckMs < UpdateChecker.AUTO_CHECK_COOLDOWN_MS) {
+                    val known = saved.latestKnownVersion
+                    if (!known.isNullOrBlank() && UpdateChecker.isNewerVersion(known, BuildConfig.VERSION_NAME)) {
+                        _updateState.value = UpdateCheckResult(
+                            currentVersion = BuildConfig.VERSION_NAME,
+                            latestVersion = known,
+                            releaseUrl = saved.latestReleaseUrl,
+                            isUpdateAvailable = true,
+                            checkedAtMs = saved.lastUpdateCheckMs
+                        )
+                    }
+                    return@launch
                 }
-                return@launch
+                checkForUpdates(manual = false)
             }
-            checkForUpdates(manual = false)
         }
     }
 
-    fun checkForUpdates(manual: Boolean = true) {
+    fun checkForUpdates(manual: Boolean = true, repoOverride: String? = null) {
         if (_updateState.value.isChecking) return
+        _updateState.value = _updateState.value.copy(isChecking = true, errorMessage = null)
         viewModelScope.launch {
-            val saved = app.settingsRepository.getCurrent()
-            _updateState.value = _updateState.value.copy(isChecking = true, errorMessage = null)
-            val result = UpdateChecker.checkLatestRelease(saved.updateRepo, BuildConfig.VERSION_NAME)
-            _updateState.value = result
-            app.settingsRepository.saveUpdateCheckOutcome(
-                checkedAtMs = result.checkedAtMs,
-                latestVersion = result.latestVersion,
-                releaseUrl = result.releaseUrl
-            )
-            if (result.isUpdateAvailable) {
-                app.logManager.log(LogSeverity.INFO, "Updater", "New version found on GitHub: ${result.latestVersion}")
-                UpdateChecker.notifyUpdateIfAllowed(app, result)
-                if (manual) {
-                    _toastMessage.value = "Update available: ${result.latestVersion}"
+            try {
+                val repo = repoOverride?.trim()?.takeIf { it.isNotBlank() }
+                    ?: latestEditedRepo?.takeIf { it.isNotBlank() }
+                    ?: app.settingsRepository.getCurrent().updateRepo
+                val result = UpdateChecker.checkLatestRelease(repo, BuildConfig.VERSION_NAME)
+                _updateState.value = result
+                app.settingsRepository.saveUpdateCheckOutcome(
+                    checkedAtMs = result.checkedAtMs,
+                    latestVersion = result.latestVersion,
+                    releaseUrl = result.releaseUrl
+                )
+                if (result.isUpdateAvailable) {
+                    app.logManager.log(LogSeverity.INFO, "Updater", "New version found on GitHub: ${result.latestVersion}")
+                    UpdateChecker.notifyUpdateIfAllowed(app, result, repo)
+                    if (manual) {
+                        _toastMessage.value = "Update available: ${result.latestVersion}"
+                    }
+                } else if (manual) {
+                    _toastMessage.value = result.errorMessage ?: "Up to date (v${BuildConfig.VERSION_NAME})"
                 }
-            } else if (manual) {
-                _toastMessage.value = result.errorMessage ?: "Up to date (v${BuildConfig.VERSION_NAME})"
+            } catch (e: Exception) {
+                _updateState.value = _updateState.value.copy(
+                    isChecking = false,
+                    errorMessage = e.message ?: "Failed to check updates"
+                )
             }
         }
     }
@@ -549,14 +577,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun getLogsPlainText(): String = app.logManager.buildPlainText()
     suspend fun getLogsCsv(): String = app.logManager.buildCsv()
 
-    suspend fun buildBugReportText(): String {
+    suspend fun buildBugReportText(): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         refreshPermissions()
-        refreshStorageInfo()
+        _storageInfo.value = app.fileManager.getStorageInfo()
         val snap = recordingSnapshot.value
         val crash = CrashHandler.readLastCrash(app)
         val rotating = app.logManager.snapshotRotatingLogFiles()
         val dbText = app.logManager.buildPlainText()
-        return BugReportGenerator.buildReportText(
+        val logcat = app.logManager.captureAppLogcatBuffer()
+        BugReportGenerator.buildReportText(
             developerLoggingEnabled = app.logManager.isLoggingEnabled,
             sessionState = snap.captureSessionState,
             diagnostics = snap.diagnostics,
@@ -564,7 +593,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             permissions = _permissions.value,
             crashLog = crash,
             rotatingLogs = rotating,
-            dbLogsPlainText = dbText
+            dbLogsPlainText = dbText,
+            logcatBuffer = logcat
         )
     }
 
@@ -573,13 +603,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return BugReportGenerator.exportTxtToCache(app, report)
     }
 
-    suspend fun exportBugReportZip(): File {
+    suspend fun exportBugReportZip(): File = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         refreshPermissions()
-        refreshStorageInfo()
+        _storageInfo.value = app.fileManager.getStorageInfo()
         val snap = recordingSnapshot.value
         val crash = CrashHandler.readLastCrash(app)
         val rotating = app.logManager.snapshotRotatingLogFiles()
         val dbText = app.logManager.buildPlainText()
+        val logcat = app.logManager.captureAppLogcatBuffer()
         val report = BugReportGenerator.buildReportText(
             developerLoggingEnabled = app.logManager.isLoggingEnabled,
             sessionState = snap.captureSessionState,
@@ -588,9 +619,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             permissions = _permissions.value,
             crashLog = crash,
             rotatingLogs = rotating,
-            dbLogsPlainText = dbText
+            dbLogsPlainText = dbText,
+            logcatBuffer = logcat
         )
-        return BugReportGenerator.exportZipToCache(app, report, crash, rotating)
+        BugReportGenerator.exportZipToCache(app, report, crash, rotating, logcat)
     }
 
     fun createBugReportShareIntent(file: File, mimeType: String): Intent =

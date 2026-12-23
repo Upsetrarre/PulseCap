@@ -104,12 +104,12 @@ fun SpectrumVisualizer(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "RMS ${String.format("%.1f", diagnostics.currentRmsDb)} dB",
+                    text = "RMS ${String.format(java.util.Locale.US, "%.1f", diagnostics.currentRmsDb)} dB",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "PK ${String.format("%.2f", diagnostics.currentPeak)}",
+                    text = "PK ${String.format(java.util.Locale.US, "%.2f", diagnostics.currentPeak)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

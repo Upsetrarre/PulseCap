@@ -113,13 +113,16 @@ class PureFlacWriter(
 
     fun finish(): Long {
         val out = bos ?: return 0L
-        if (stagedCount > 0) {
-            flushFrame(stagedCount)
-            stagedCount = 0
+        try {
+            if (stagedCount > 0) {
+                flushFrame(stagedCount)
+                stagedCount = 0
+            }
+            out.flush()
+        } finally {
+            runCatching { out.close() }
+            bos = null
         }
-        out.flush()
-        out.close()
-        bos = null
 
         val digest = md5.digest()
         val fileLength: Long

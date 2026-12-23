@@ -46,7 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -182,10 +182,10 @@ private fun PulseCapRoot(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var showQualityDialog by remember { mutableStateOf(false) }
-    var pendingExportRecording by remember { mutableStateOf<RecordingEntity?>(null) }
-    var waitingForRecordAudioThenCapture by remember { mutableStateOf(false) }
-    var pendingStartRecordingAfterConsent by remember { mutableStateOf(false) }
+    var showQualityDialog by rememberSaveable { mutableStateOf(false) }
+    var waitingForRecordAudioThenCapture by rememberSaveable { mutableStateOf(false) }
+    var pendingStartRecordingAfterConsent by rememberSaveable { mutableStateOf(false) }
+    var waitingForNotifThenCapture by rememberSaveable { mutableStateOf(false) }
     var isLaunchingProjectionConsent by remember { mutableStateOf(false) }
 
     // MediaProjection official consent launcher
@@ -302,6 +302,15 @@ private fun PulseCapRoot(
             "Permissions",
             "POST_NOTIFICATIONS permission result: $granted"
         )
+        if (waitingForNotifThenCapture) {
+            waitingForNotifThenCapture = false
+            if (!viewModel.isRecordAudioGranted()) {
+                waitingForRecordAudioThenCapture = true
+                recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } else {
+                launchMediaProjectionConsent(startRecordingAfter = pendingStartRecordingAfterConsent)
+            }
+        }
     }
 
     fun requestEnablePreview() {
@@ -311,13 +320,15 @@ private fun PulseCapRoot(
         }
         if (snapshot.isCaptureActive) return
         viewModel.userDeclinedProjection = false
+        pendingStartRecordingAfterConsent = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             permissions.firstOrNull { it.id == PermissionManager.ID_NOTIFICATIONS }?.isGranted == false
         ) {
+            waitingForNotifThenCapture = true
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
         }
         if (!viewModel.isRecordAudioGranted()) {
-            pendingStartRecordingAfterConsent = false
             waitingForRecordAudioThenCapture = true
             recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
@@ -347,14 +358,16 @@ private fun PulseCapRoot(
             return
         }
         viewModel.userDeclinedProjection = false
+        pendingStartRecordingAfterConsent = true
         // Request notification permission politely if not yet granted on Android 13+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             permissions.firstOrNull { it.id == PermissionManager.ID_NOTIFICATIONS }?.isGranted == false
         ) {
+            waitingForNotifThenCapture = true
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
         }
         if (!viewModel.isRecordAudioGranted()) {
-            pendingStartRecordingAfterConsent = true
             waitingForRecordAudioThenCapture = true
             recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
@@ -373,8 +386,8 @@ private fun PulseCapRoot(
     val exportRecordingLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("audio/*")
     ) { destUri ->
-        val rec = pendingExportRecording
-        pendingExportRecording = null
+        val rec = viewModel.pendingExportRecording
+        viewModel.pendingExportRecording = null
         if (destUri != null && rec != null) {
             viewModel.exportRecording(rec, destUri)
         }
@@ -388,8 +401,10 @@ private fun PulseCapRoot(
             scope.launch {
                 runCatching {
                     val csv = viewModel.getLogsCsv()
-                    activity.contentResolver.openOutputStream(destUri)?.use { out ->
-                        out.write(csv.toByteArray(Charsets.UTF_8))
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        activity.contentResolver.openOutputStream(destUri)?.use { out ->
+                            out.write(csv.toByteArray(Charsets.UTF_8))
+                        } ?: throw java.io.IOException("Unable to open destination file.")
                     }
                     viewModel.logEvent(LogSeverity.INFO, "Logs", "Exported diagnostic logs CSV")
                     snackbarHostState.showSnackbar("Logs exported to CSV")
@@ -401,7 +416,7 @@ private fun PulseCapRoot(
     }
 
     // Trigger capture if launched from floating bubble Start button (supports singleTop & cold launch)
-    var handledTriggerToken by remember { mutableStateOf(0) }
+    var handledTriggerToken by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(startTriggerToken) {
         if (startTriggerToken > handledTriggerToken) {
             handledTriggerToken = startTriggerToken
@@ -585,7 +600,7 @@ private fun PulseCapRoot(
                                 }
                             },
                             onExport = { rec ->
-                                pendingExportRecording = rec
+                                viewModel.pendingExportRecording = rec
                                 exportRecordingLauncher.launch(rec.fileName)
                             },
                             onDelete = { viewModel.deleteRecording(it) }

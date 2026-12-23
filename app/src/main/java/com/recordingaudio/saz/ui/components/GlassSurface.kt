@@ -333,6 +333,7 @@ fun GlassAnimatedPopupDialog(
 ) {
     val reducedMotion = LocalReducedMotion.current
     var visible by remember { mutableStateOf(reducedMotion) }
+    var isDismissing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -340,6 +341,8 @@ fun GlassAnimatedPopupDialog(
     }
 
     fun dismissWithAnimation() {
+        if (isDismissing) return
+        isDismissing = true
         if (reducedMotion) {
             onDismissRequest()
             return
@@ -422,7 +425,15 @@ fun JellyPressBox(
     val reducedMotion = LocalReducedMotion.current
     var pressed by remember { mutableStateOf(false) }
     var flashActive by remember { mutableStateOf(false) }
+    val currentOnClick by androidx.compose.runtime.rememberUpdatedState(onClick)
     val scope = rememberCoroutineScope()
+
+    androidx.compose.runtime.LaunchedEffect(enabled, reducedMotion) {
+        if (!enabled) {
+            pressed = false
+            flashActive = false
+        }
+    }
 
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled && !reducedMotion) 0.92f else 1.0f,
@@ -452,23 +463,28 @@ fun JellyPressBox(
             .semantics { role = Role.Button }
             .pointerInput(enabled, reducedMotion) {
                 if (!enabled) return@pointerInput
-                detectTapGestures(
-                    onPress = {
-                        pressed = true
-                        flashActive = true
-                        val released = tryAwaitRelease()
-                        pressed = false
-                        if (released) {
-                            scope.launch {
-                                if (!reducedMotion) delay(90L)
+                try {
+                    detectTapGestures(
+                        onPress = {
+                            pressed = true
+                            flashActive = true
+                            val released = tryAwaitRelease()
+                            pressed = false
+                            if (released) {
+                                scope.launch {
+                                    if (!reducedMotion) delay(90L)
+                                    flashActive = false
+                                    currentOnClick()
+                                }
+                            } else {
                                 flashActive = false
-                                onClick()
                             }
-                        } else {
-                            flashActive = false
                         }
-                    }
-                )
+                    )
+                } finally {
+                    pressed = false
+                    flashActive = false
+                }
             }
     ) {
         content()

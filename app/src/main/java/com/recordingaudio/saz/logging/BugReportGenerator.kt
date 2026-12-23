@@ -17,6 +17,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -38,6 +39,7 @@ object BugReportGenerator {
         crashLog: String?,
         rotatingLogs: List<Pair<String, String>>,
         dbLogsPlainText: String,
+        logcatBuffer: String = "",
         timestampMs: Long = System.currentTimeMillis(),
         versionName: String = BuildConfig.VERSION_NAME,
         versionCode: Int = BuildConfig.VERSION_CODE,
@@ -47,7 +49,9 @@ object BugReportGenerator {
         deviceModel: String = "${Build.MANUFACTURER} ${Build.MODEL}",
         abis: String = Build.SUPPORTED_ABIS.joinToString()
     ): String {
-        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
         return buildString {
             appendLine("=== Audio Recording Bug Report (Technical Logs Only) ===")
             appendLine("Privacy Notice: Contains NO audio data, recordings, or transcripts.")
@@ -108,6 +112,11 @@ object BugReportGenerator {
             } else {
                 appendLine("(no logs recorded; developer logging is ${if (developerLoggingEnabled) "ON" else "OFF"})")
             }
+            if (logcatBuffer.isNotBlank()) {
+                appendLine()
+                appendLine("--- App Logcat Buffer (Full Process Logs) ---")
+                appendLine(logcatBuffer.trimEnd())
+            }
         }
     }
 
@@ -126,7 +135,8 @@ object BugReportGenerator {
         context: Context,
         reportText: String,
         crashLog: String?,
-        rotatingLogs: List<Pair<String, String>>
+        rotatingLogs: List<Pair<String, String>>,
+        logcatBuffer: String = ""
     ): File = withContext(Dispatchers.IO) {
         val dir = prepareShareDir(context)
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -135,6 +145,9 @@ object BugReportGenerator {
             writeZipEntry(zos, "report.txt", reportText)
             if (!crashLog.isNullOrBlank()) {
                 writeZipEntry(zos, "last_crash.log", crashLog)
+            }
+            if (logcatBuffer.isNotBlank()) {
+                writeZipEntry(zos, "logcat_buffer.txt", logcatBuffer)
             }
             rotatingLogs.forEach { (name, content) ->
                 val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")

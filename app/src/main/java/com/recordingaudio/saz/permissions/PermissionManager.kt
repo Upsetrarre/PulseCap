@@ -12,7 +12,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.recordingaudio.saz.model.PermissionItemStatus
 
-class PermissionManager(private val context: Context) {
+class PermissionManager(context: Context) {
+    private val context: Context = context.applicationContext
 
     fun isRecordAudioGranted(): Boolean {
         return ContextCompat.checkSelfPermission(

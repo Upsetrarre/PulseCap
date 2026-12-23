@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import com.recordingaudio.saz.PulseCapApplication
 import com.recordingaudio.saz.audio.AudioEncoderManager
@@ -80,6 +81,9 @@ class AudioRecordingService : Service() {
     private var analyzer: AudioSignalAnalyzer? = null
 
     private val encoderQueue = LinkedBlockingQueue<PcmChunk>(ENCODER_QUEUE_CAPACITY)
+    @Volatile
+    private var encoderFlushLatch: java.util.concurrent.CountDownLatch? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private val chunkPool = ArrayBlockingQueue<PcmChunk>(ENCODER_QUEUE_CAPACITY + 16)
     @Volatile private var analyzerChannel: Channel<PcmChunk>? = null
 
@@ -163,11 +167,14 @@ class AudioRecordingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: return START_NOT_STICKY
+        val hasValidConsent = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) == Activity.RESULT_OK &&
+            extractDataIntent(intent) != null
         val needsForegroundNow = (action == ACTION_START_CAPTURE || action == ACTION_START) &&
             !hasLiveCaptureSession &&
-            !_snapshot.value.isCaptureActive
+            !_snapshot.value.isCaptureActive &&
+            hasValidConsent
 
-        // Critical Android 12–16 fix: promote synchronously inside onStartCommand()
+        // Critical Android 12–16 fix: promote synchronously inside onStartCommand() only when consent is valid
         if (needsForegroundNow) {
             val presetName = intent.getStringExtra(EXTRA_PRESET)
             val preset = parsePreset(presetName)
@@ -184,6 +191,7 @@ class AudioRecordingService : Service() {
                 )
             )
             promoteToForeground(previewSnap)
+            acquireWakeLock()
         }
         handleAction(action, intent)
         return START_NOT_STICKY
@@ -622,6 +630,10 @@ class AudioRecordingService : Service() {
             try {
                 while (!captureStopRequested.get() || encoderQueue.isNotEmpty()) {
                     val chunk = encoderQueue.poll(60L, TimeUnit.MILLISECONDS) ?: continue
+                    if (chunk.count == -2) {
+                        encoderFlushLatch?.countDown()
+                        continue
+                    }
                     try {
                         if (chunk.count > 0) {
                             synchronized(encoderLock) {
@@ -897,20 +909,22 @@ class AudioRecordingService : Service() {
         analyzerJob = null
         analyzerChannel?.close()
         analyzerChannel = null
-        captureThread?.interrupt()
+        val cap = captureThread
         captureThread = null
-        encoderThread?.interrupt()
+        cap?.interrupt()
+        runCatching { cap?.join(400L) }
+        val enc = encoderThread
         encoderThread = null
+        enc?.interrupt()
+        runCatching { enc?.join(400L) }
     }
 
     private fun startTimerLoop() {
         timerJob?.cancel()
         timerJob = serviceScope.launch {
             while (isActive && _snapshot.value.state == RecordingState.RECORDING) {
-                val snap = _snapshot.value
                 val elapsed = accumulatedDurationMs + (System.currentTimeMillis() - segmentStartMs)
-                val updated = snap.copy(durationMs = elapsed)
-                _snapshot.value = updated
+                val updated = _snapshot.updateAndGetCompat { it.copy(durationMs = elapsed) }
                 app.notificationManager.update(updated)
                 mainHandler.post { floatingControls?.update(updated) }
                 delay(500L)
@@ -1011,6 +1025,17 @@ class AudioRecordingService : Service() {
         app.notificationManager.update(stopping)
         mainHandler.post { floatingControls?.update(stopping) }
 
+        // Wait briefly for encoderThread to finish any in-flight chunk before detaching activeEncoder
+        val latch = java.util.concurrent.CountDownLatch(1)
+        encoderFlushLatch = latch
+        val markerQueued = encoderQueue.offer(PcmChunk(ShortArray(0), -2))
+        if (markerQueued && encoderThread?.isAlive == true) {
+            withContext(Dispatchers.IO) {
+                runCatching { latch.await(250L, TimeUnit.MILLISECONDS) }
+            }
+        }
+        encoderFlushLatch = null
+
         val detachedEncoder: AudioStreamEncoder?
         val detachedTemp: File?
         synchronized(encoderLock) {
@@ -1025,6 +1050,7 @@ class AudioRecordingService : Service() {
             withContext(Dispatchers.IO) {
                 while (true) {
                     val pending = encoderQueue.poll() ?: break
+                    if (pending.count == -2) continue
                     if (pending.count > 0) {
                         runCatching {
                             detachedEncoder.writePcm(pending.samples, pending.count)
@@ -1210,6 +1236,7 @@ class AudioRecordingService : Service() {
             floatingControls?.update(idleSnap)
         }
         stopForegroundSafely()
+        releaseWakeLock()
         app.logManager.log(LogSeverity.INFO, "Capture", "Capture session stopped ($reason)")
         stopSelfIfCompletelyIdle()
     }
@@ -1288,6 +1315,27 @@ class AudioRecordingService : Service() {
             tempFile = null
         }
         releaseProjection()
+        releaseWakeLock()
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            val wl = wakeLock ?: (getSystemService(POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PulseCap:AudioCapture")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { wakeLock = it }
+            if (wl != null && !wl.isHeld) {
+                wl.acquire(60 * 60 * 1000L) // 1 hour safety timeout
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
     }
 
     private fun parsePresetOrNull(name: String?): AudioQualityPreset? {

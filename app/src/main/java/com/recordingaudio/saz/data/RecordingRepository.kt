@@ -8,15 +8,7 @@ class RecordingRepository(private val dao: RecordingDao) {
 
     suspend fun getById(id: Long): RecordingEntity? = dao.getById(id)
 
-    suspend fun insertUnique(entity: RecordingEntity): Long {
-        val existing = dao.getByUri(entity.uriString)
-        return if (existing != null) {
-            dao.update(entity.copy(id = existing.id))
-            existing.id
-        } else {
-            dao.insert(entity)
-        }
-    }
+    suspend fun insertUnique(entity: RecordingEntity): Long = dao.upsertByUri(entity)
 
     suspend fun rename(entity: RecordingEntity, newFileName: String, newUriString: String) {
         dao.update(entity.copy(fileName = newFileName, uriString = newUriString))

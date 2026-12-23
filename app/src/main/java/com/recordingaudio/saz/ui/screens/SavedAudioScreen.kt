@@ -210,6 +210,7 @@ fun SavedAudioScreen(
     }
 
     renameTarget?.let { target ->
+        val ext = target.fileName.substringAfterLast('.', missingDelimiterValue = "")
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             containerColor = GlassDefaults.DialogFill,
@@ -220,7 +221,7 @@ fun SavedAudioScreen(
                     onValueChange = { renameText = it },
                     label = { Text("File name") },
                     singleLine = true,
-                    suffix = { Text(".${target.fileName.substringAfterLast('.')}") },
+                    suffix = if (ext.isNotEmpty()) ({ Text(".$ext") }) else null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("rename_input")
@@ -229,9 +230,10 @@ fun SavedAudioScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        onRename(target, renameText)
+                        onRename(target, renameText.trim())
                         renameTarget = null
                     },
+                    enabled = renameText.trim().isNotEmpty(),
                     modifier = Modifier.testTag("rename_confirm_button")
                 ) {
                     Text("Save")
@@ -338,9 +340,18 @@ private fun PlaybackDeckCard(
                 }
             }
 
+            var isDragging by remember { mutableStateOf(false) }
+            var dragFraction by remember { mutableStateOf(0f) }
             Slider(
-                value = sliderPos,
-                onValueChange = { fraction -> onSeek((fraction * maxDur).toLong()) },
+                value = if (isDragging) dragFraction else sliderPos,
+                onValueChange = { fraction ->
+                    isDragging = true
+                    dragFraction = fraction
+                },
+                onValueChangeFinished = {
+                    isDragging = false
+                    onSeek((dragFraction * maxDur).toLong())
+                },
                 colors = SliderDefaults.colors(
                     thumbColor = MaterialTheme.colorScheme.primary,
                     activeTrackColor = MaterialTheme.colorScheme.primary

@@ -46,26 +46,37 @@ object UpdateChecker {
     fun isNewerVersion(latestTag: String, currentVersion: String): Boolean {
         val latest = parseVersionParts(latestTag) ?: return false
         val current = parseVersionParts(currentVersion) ?: return false
-        val maxLen = maxOf(latest.size, current.size)
+        val maxLen = maxOf(latest.first.size, current.first.size)
         for (i in 0 until maxLen) {
-            val l = latest.getOrElse(i) { 0 }
-            val c = current.getOrElse(i) { 0 }
+            val l = latest.first.getOrElse(i) { 0 }
+            val c = current.first.getOrElse(i) { 0 }
             if (l != c) return l > c
+        }
+        // Final release (no pre-release suffix) is newer than a pre-release of the same version
+        if (latest.second == null && current.second != null) return true
+        if (latest.second != null && current.second == null) return false
+        if (latest.second != null && current.second != null) {
+            return latest.second!! > current.second!!
         }
         return false
     }
 
-    private fun parseVersionParts(raw: String): List<Int>? {
-        val cleaned = raw.trim()
+    private fun parseVersionParts(raw: String): Pair<List<Int>, String?>? {
+        val withoutPrefix = raw.trim()
             .removePrefix("v")
             .removePrefix("V")
-            .substringBefore('-')
             .substringBefore('+')
             .trim()
+        val preRelease = if ('-' in withoutPrefix) {
+            withoutPrefix.substringAfter('-').trim().ifEmpty { null }
+        } else {
+            null
+        }
+        val cleaned = withoutPrefix.substringBefore('-').trim()
         if (cleaned.isEmpty()) return null
         val parts = cleaned.split('.')
         val parsed = parts.mapNotNull { it.toIntOrNull() }
-        return if (parsed.size == parts.size && parsed.isNotEmpty()) parsed else null
+        return if (parsed.size == parts.size && parsed.isNotEmpty()) parsed to preRelease else null
     }
 
     fun safeReleaseUrl(rawUrl: String?, fallbackRepo: String): String {
@@ -128,11 +139,22 @@ object UpdateChecker {
                 )
             }
 
-            val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+            val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                val sb = StringBuilder()
+                val buf = CharArray(4096)
+                var total = 0
+                while (total < 512 * 1024) {
+                    val read = reader.read(buf)
+                    if (read <= 0) break
+                    sb.append(buf, 0, read)
+                    total += read
+                }
+                sb.toString()
+            }
             val json = JSONObject(body)
-            val tag = json.optString("tag_name").trim()
-            val htmlUrl = safeReleaseUrl(json.optString("html_url"), repo)
-            val notes = json.optString("body").trim().take(280)
+            val tag = optStringOrNull(json, "tag_name")?.trim().orEmpty()
+            val htmlUrl = safeReleaseUrl(optStringOrNull(json, "html_url"), repo)
+            val notes = optStringOrNull(json, "body")?.trim()?.take(280).orEmpty()
             val updateAvailable = tag.isNotEmpty() && isNewerVersion(tag, currentVersion)
 
             UpdateCheckResult(
@@ -156,7 +178,12 @@ object UpdateChecker {
         }
     }
 
-    fun notifyUpdateIfAllowed(context: Context, result: UpdateCheckResult) {
+    private fun optStringOrNull(json: JSONObject, key: String): String? {
+        if (!json.has(key) || json.isNull(key)) return null
+        return json.optString(key, "").takeIf { it.isNotEmpty() && it != "null" }
+    }
+
+    fun notifyUpdateIfAllowed(context: Context, result: UpdateCheckResult, repoSlug: String = DEFAULT_REPO) {
         if (!result.isUpdateAvailable) return
         val version = result.latestVersion ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -179,7 +206,7 @@ object UpdateChecker {
             mgr.createNotificationChannel(ch)
         }
 
-        val releaseUrl = safeReleaseUrl(result.releaseUrl, DEFAULT_REPO)
+        val releaseUrl = safeReleaseUrl(result.releaseUrl, repoSlug)
         val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }

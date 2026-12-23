@@ -7,6 +7,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Local-only global uncaught exception handler.
@@ -74,7 +75,9 @@ object CrashHandler {
         deviceModel: String = "${Build.MANUFACTURER} ${Build.MODEL}",
         abis: String = Build.SUPPORTED_ABIS.joinToString()
     ): String {
-        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
         val stack = throwable.stackTraceToString().take(MAX_CRASH_BYTES / 2)
         return buildString {
             appendLine("=== Audio Recording Uncaught Crash Report ===")
@@ -90,14 +93,19 @@ object CrashHandler {
         }
     }
 
+    @Synchronized
     private fun saveCrashReport(context: Context, threadName: String, throwable: Throwable) {
         val content = formatCrashReport(threadName, throwable)
         val target = crashFile(context)
-        val bounded = if (content.toByteArray(Charsets.UTF_8).size > MAX_CRASH_BYTES) {
-            content.take(MAX_CRASH_BYTES)
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        if (bytes.size > MAX_CRASH_BYTES) {
+            var end = MAX_CRASH_BYTES
+            while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) {
+                end--
+            }
+            target.writeBytes(bytes.copyOf(end))
         } else {
-            content
+            target.writeBytes(bytes)
         }
-        target.writeText(bounded, Charsets.UTF_8)
     }
 }

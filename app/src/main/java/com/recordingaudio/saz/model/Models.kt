@@ -1,6 +1,7 @@
 package com.recordingaudio.saz.model
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 enum class RecordingState {
@@ -275,7 +276,13 @@ data class VisualizationSettings(
     }
 }
 
-@Entity(tableName = "recordings")
+@Entity(
+    tableName = "recordings",
+    indices = [
+        Index(value = ["uriString"], unique = true),
+        Index(value = ["createdAtMs"])
+    ]
+)
 data class RecordingEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val fileName: String,
@@ -292,7 +299,10 @@ data class RecordingEntity(
     val encoderBackend: String
 )
 
-@Entity(tableName = "diagnostic_logs")
+@Entity(
+    tableName = "diagnostic_logs",
+    indices = [Index(value = ["timestampMs"])]
+)
 data class LogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val timestampMs: Long,

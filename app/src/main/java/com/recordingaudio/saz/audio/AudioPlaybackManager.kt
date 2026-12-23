@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -30,8 +31,15 @@ class AudioPlaybackManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var mediaPlayer: MediaPlayer? = null
+    private var isPrepared = false
     private var progressJob: Job? = null
     private var focusRequest: AudioFocusRequest? = null
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pause()
+        }
+    }
 
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
@@ -59,6 +67,7 @@ class AudioPlaybackManager(
                 )
                 setDataSource(context, uri)
                 setOnPreparedListener { mp ->
+                    isPrepared = true
                     val dur = mp.duration.toLong().coerceAtLeast(recording.durationMs)
                     mp.start()
                     _state.value = PlaybackState(
@@ -113,6 +122,7 @@ class AudioPlaybackManager(
 
     fun pause() {
         val player = mediaPlayer ?: return
+        if (!isPrepared) return
         try {
             if (player.isPlaying) {
                 player.pause()
@@ -125,6 +135,7 @@ class AudioPlaybackManager(
 
     fun resume() {
         val player = mediaPlayer ?: return
+        if (!isPrepared) return
         try {
             requestAudioFocus()
             player.start()
@@ -137,6 +148,7 @@ class AudioPlaybackManager(
 
     fun seekTo(positionMs: Long) {
         val player = mediaPlayer ?: return
+        if (!isPrepared) return
         try {
             val clamped = positionMs.coerceIn(0L, player.duration.toLong().coerceAtLeast(0L))
             player.seekTo(clamped.toInt())
@@ -153,6 +165,7 @@ class AudioPlaybackManager(
 
     fun release() {
         stopInternal()
+        scope.cancel()
     }
 
     private fun startProgressLoop() {
@@ -178,6 +191,7 @@ class AudioPlaybackManager(
     }
 
     private fun stopInternal() {
+        isPrepared = false
         progressJob?.cancel()
         progressJob = null
         try { mediaPlayer?.stop() } catch (_: Exception) {}
@@ -195,9 +209,17 @@ class AudioPlaybackManager(
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
+                .setOnAudioFocusChangeListener(focusChangeListener)
                 .build()
             focusRequest = req
             audioManager.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                focusChangeListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+            )
         }
     }
 

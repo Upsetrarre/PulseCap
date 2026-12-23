@@ -5,22 +5,27 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Process
 import android.provider.MediaStore
+import android.util.Log
 import com.recordingaudio.saz.data.LogDao
 import com.recordingaudio.saz.model.LogEntity
 import com.recordingaudio.saz.model.LogSeverity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -33,13 +38,18 @@ import java.util.concurrent.atomic.AtomicInteger
  * - Never logs raw audio samples, transcripts, personal content, or authentication tokens.
  * - Bounded rotation: max [MAX_LOG_FILES] files / ~2 MB total under Documents/com.recordingaudio.saz/.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class LogManager(
-    private val context: Context,
+    context: Context,
     private val logDao: LogDao
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val context: Context = context.applicationContext
+    private val serialDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + serialDispatcher)
     private val fileMutex = Mutex()
-    private val tsFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+    private val tsFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
 
     @Volatile
     private var loggingEnabled: Boolean = false
@@ -71,6 +81,12 @@ class LogManager(
         val ts = System.currentTimeMillis()
         val sanitizedComp = component.take(40)
         val sanitizedMsg = message.take(1200)
+        val logTag = "PulseCap/$sanitizedComp"
+        when (severity) {
+            LogSeverity.ERROR -> Log.e(logTag, sanitizedMsg)
+            LogSeverity.WARN -> Log.w(logTag, sanitizedMsg)
+            LogSeverity.INFO -> Log.i(logTag, sanitizedMsg)
+        }
         scope.launch {
             if (!loggingEnabled) return@launch
             runCatching {
@@ -139,30 +155,67 @@ class LogManager(
      * Saves a snapshot CSV into the user-visible shared Documents/com.recordingaudio.saz/ directory
      * via MediaStore on Android 10+ (or legacy directory pre-Q).
      */
-    suspend fun writeExportSnapshotToDocuments(): Result<Uri> = runCatching {
-        val csv = buildCsv()
-        val fileName = "audio_recording_logs_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.csv"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, "text/csv")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOCUMENTS}/$LOG_FOLDER_NAME")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
+    /**
+     * Captures the full in-memory logcat buffer belonging to this app's own PID/UID
+     * (no READ_LOGS permission needed on Android 4.1+).
+     */
+    suspend fun captureAppLogcatBuffer(maxLines: Int = 4000): String = withContext(Dispatchers.IO) {
+        if (!loggingEnabled) return@withContext ""
+        val pid = Process.myPid()
+        val primary = runLogcatCommand(arrayOf("logcat", "-d", "-v", "threadtime", "--pid=$pid"), maxLines)
+        if (primary.isNotBlank()) return@withContext primary
+        runLogcatCommand(arrayOf("logcat", "-d", "-v", "threadtime"), maxLines)
+    }
+
+    private fun runLogcatCommand(cmd: Array<String>, maxLines: Int): String {
+        return runCatching {
+            val proc = ProcessBuilder(*cmd)
+                .redirectErrorStream(true)
+                .start()
+            val lines = proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val ring = ArrayDeque<String>(maxLines.coerceAtMost(4096))
+                reader.forEachLine { line ->
+                    if (ring.size >= maxLines) ring.removeFirst()
+                    ring.addLast(line)
+                }
+                ring.toList()
             }
-            val uri = resolver.insert(MediaStore.Files.getContentUri("external"), values)
-                ?: throw IllegalStateException("MediaStore could not create log file in $displayLogLocation")
-            resolver.openOutputStream(uri)?.use { out ->
-                out.write(csv.toByteArray(Charsets.UTF_8))
-            } ?: throw IllegalStateException("Unable to open log output stream.")
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            uri
-        } else {
-            val dest = File(logDirectory, fileName)
-            dest.writeText(csv, Charsets.UTF_8)
-            Uri.fromFile(dest)
+            proc.waitFor()
+            lines.joinToString("\n")
+        }.getOrDefault("")
+    }
+
+    suspend fun writeExportSnapshotToDocuments(): Result<Uri> = withContext(Dispatchers.IO) {
+        runCatching {
+            val csv = buildCsv()
+            val fileName = "audio_recording_logs_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.csv"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "text/csv")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOCUMENTS}/$LOG_FOLDER_NAME")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Files.getContentUri("external"), values)
+                    ?: throw IllegalStateException("MediaStore could not create log file in $displayLogLocation")
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        out.write(csv.toByteArray(Charsets.UTF_8))
+                    } ?: throw IllegalStateException("Unable to open log output stream.")
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw t
+                }
+                uri
+            } else {
+                val dest = File(logDirectory, fileName)
+                dest.writeText(csv, Charsets.UTF_8)
+                Uri.fromFile(dest)
+            }
         }
     }
 
@@ -185,9 +238,9 @@ class LogManager(
     companion object {
         const val LOG_FOLDER_NAME = "com.recordingaudio.saz"
         const val ACTIVE_LOG_FILE = "audio_recording_current.log"
-        const val MAX_LOG_ENTRIES = 500
+        const val MAX_LOG_ENTRIES = 2000
         const val MAX_LOG_FILES = 5
-        const val MAX_LOG_FILE_BYTES = 400L * 1024L // 5 × 400 KB = 2.0 MB max total
+        const val MAX_LOG_FILE_BYTES = 1024L * 1024L // 5 × 1 MB = 5.0 MB max total
         const val MAX_TOTAL_LOG_BYTES = MAX_LOG_FILES * MAX_LOG_FILE_BYTES
 
         fun rotatedFileName(index: Int): String = "audio_recording_$index.log"
@@ -222,7 +275,9 @@ class LogManager(
         }
 
         fun formatLogsAsCsv(entries: List<LogEntity>): String {
-            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
             val sb = StringBuilder()
             sb.append("timestamp,severity,component,message\n")
             for (e in entries) {

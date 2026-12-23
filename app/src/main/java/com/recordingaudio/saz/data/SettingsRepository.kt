@@ -36,7 +36,8 @@ import java.io.IOException
 
 private val Context.pulseCapDataStore: DataStore<Preferences> by preferencesDataStore(name = "pulsecap_settings")
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository(context: Context) {
+    private val context: Context = context.applicationContext
 
     private object Keys {
         val BACKGROUND_TEMPLATE = stringPreferencesKey("background_template")
@@ -129,7 +130,10 @@ class SettingsRepository(private val context: Context) {
                         if (it in VisualizationSettings.ALLOWED_FFT_SIZES) it else 1024
                     },
                     freqMinHz = (prefs[Keys.VIS_FREQ_MIN] ?: 30).coerceIn(20, 2000),
-                    freqMaxHz = (prefs[Keys.VIS_FREQ_MAX] ?: 18000).coerceIn(2000, 24000),
+                    freqMaxHz = run {
+                        val minF = (prefs[Keys.VIS_FREQ_MIN] ?: 30).coerceIn(20, 2000)
+                        (prefs[Keys.VIS_FREQ_MAX] ?: 18000).coerceIn((minF + 200).coerceAtMost(24000), 24000)
+                    },
                     frequencyUnit = enumOrDefault(prefs[Keys.VIS_FREQ_UNIT], FrequencyUnit.KHZ),
                     spectrumBarCount = (prefs[Keys.VIS_SPECTRUM_BARS] ?: 32).coerceIn(16, 64),
                     spectrumSmoothing = (prefs[Keys.VIS_SPECTRUM_SMOOTH] ?: 0.70f).coerceIn(0f, 0.95f),
@@ -156,15 +160,27 @@ class SettingsRepository(private val context: Context) {
                 else -> "jpg"
             }
             val dir = File(context.filesDir, "backgrounds").apply { mkdirs() }
-            dir.listFiles()?.forEach { it.delete() }
             val dest = File(dir, "custom_background_${System.currentTimeMillis()}.$ext")
+            val temp = File(dir, "custom_background_tmp_${System.currentTimeMillis()}.$ext")
             val input = context.contentResolver.openInputStream(uri)
                 ?: throw IOException("Could not open selected image.")
-            input.use { src ->
-                FileOutputStream(dest).use { dst -> src.copyTo(dst) }
-            }
-            if (!dest.exists() || dest.length() == 0L) {
-                throw IOException("Imported image file is empty.")
+            try {
+                input.use { src ->
+                    FileOutputStream(temp).use { dst -> src.copyTo(dst) }
+                }
+                if (!temp.exists() || temp.length() == 0L) {
+                    throw IOException("Imported image file is empty.")
+                }
+                if (!temp.renameTo(dest)) {
+                    temp.copyTo(dest, overwrite = true)
+                    temp.delete()
+                }
+                dir.listFiles()?.forEach { f ->
+                    if (f.absolutePath != dest.absolutePath) f.delete()
+                }
+            } catch (t: Throwable) {
+                runCatching { temp.delete() }
+                throw t
             }
             context.pulseCapDataStore.edit { prefs ->
                 prefs[Keys.CUSTOM_BG_PATH] = dest.absolutePath
@@ -220,7 +236,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SCALE_PRESET] = ScalePreset.CUSTOM.name
             prefs[Keys.APP_ICON_SCALE] = appIconScale.coerceIn(0.70f, 1.40f)
             prefs[Keys.AUDIO_ICON_SCALE] = audioIconScale.coerceIn(0.70f, 1.40f)
-            prefs[Keys.FONT_SCALE] = fontScale.coerceIn(0.70f, 1.40f)
+            prefs[Keys.FONT_SCALE] = fontScale.coerceIn(0.70f, 1.35f)
             prefs[Keys.UI_ELEMENT_SCALE] = uiElementScale.coerceIn(0.70f, 1.40f)
         }
     }

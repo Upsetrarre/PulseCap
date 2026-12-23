@@ -48,7 +48,7 @@ fun DiagnosticsPanel(
     initiallyExpanded: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
     val stateColor = when (diagnostics.signalState) {
         CaptureSignalState.AUDIO_DETECTED -> StatusEmerald
         CaptureSignalState.SILENCE -> SignalAmber

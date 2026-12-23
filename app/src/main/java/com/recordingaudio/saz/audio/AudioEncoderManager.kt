@@ -416,10 +416,17 @@ class OpusStreamEncoder(
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32768)
         }
         val encoder = MediaCodec.createEncoderByType("audio/opus")
-        encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        encoder.start()
-
-        val oggMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
+        var oggMuxer: MediaMuxer? = null
+        try {
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder.start()
+            oggMuxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
+        } catch (t: Throwable) {
+            runCatching { encoder.stop() }
+            runCatching { encoder.release() }
+            runCatching { oggMuxer?.release() }
+            throw t
+        }
         codec = encoder
         muxer = oggMuxer
         trackIndex = -1
@@ -445,19 +452,28 @@ class OpusStreamEncoder(
         }
         inputBytes += totalBytes.toLong()
 
+        val frameBytes = (channels * 2).coerceAtLeast(2)
         var offset = 0
+        var noBufferAttempts = 0
         while (offset < totalBytes) {
             val inputIdx = encoder.dequeueInputBuffer(10_000L)
             if (inputIdx >= 0) {
+                noBufferAttempts = 0
                 val inputBuf = encoder.getInputBuffer(inputIdx) ?: break
                 inputBuf.clear()
-                val chunk = minOf(inputBuf.remaining(), totalBytes - offset)
+                val remaining = totalBytes - offset
+                val maxChunk = minOf(inputBuf.remaining(), remaining)
+                val chunk = if (maxChunk >= frameBytes) (maxChunk / frameBytes) * frameBytes else maxChunk
+                if (chunk <= 0) break
                 inputBuf.put(bytes, offset, chunk)
-                val framesInChunk = chunk / (channels * 2)
+                val framesInChunk = chunk / frameBytes
                 val ptsUs = (totalFrames * 1_000_000L) / sampleRate
                 encoder.queueInputBuffer(inputIdx, 0, chunk, ptsUs, 0)
                 totalFrames += framesInChunk
                 offset += chunk
+            } else if (++noBufferAttempts > 50) {
+                logManager?.log(LogSeverity.WARN, "Encoder", "Opus input buffer starvation; dropping ${totalBytes - offset}B")
+                break
             }
             drainOutput(encoder, false)
         }
@@ -468,20 +484,26 @@ class OpusStreamEncoder(
         val oggMuxer = muxer
         try {
             if (encoder != null) {
-                val eosIdx = encoder.dequeueInputBuffer(15_000L)
-                if (eosIdx >= 0) {
-                    val ptsUs = (totalFrames * 1_000_000L) / sampleRate
-                    encoder.queueInputBuffer(eosIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                var eosQueued = false
+                for (attempt in 0 until 5) {
+                    val eosIdx = encoder.dequeueInputBuffer(15_000L)
+                    if (eosIdx >= 0) {
+                        val ptsUs = (totalFrames * 1_000_000L) / sampleRate
+                        encoder.queueInputBuffer(eosIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        eosQueued = true
+                        break
+                    }
+                    drainOutput(encoder, false)
                 }
-                drainOutput(encoder, true)
-                encoder.stop()
-                encoder.release()
-            }
-            if (oggMuxer != null) {
-                if (muxerStarted) oggMuxer.stop()
-                oggMuxer.release()
+                if (eosQueued) {
+                    drainOutput(encoder, true)
+                }
             }
         } finally {
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { if (muxerStarted) oggMuxer?.stop() }
+            runCatching { oggMuxer?.release() }
             codec = null
             muxer = null
             muxerStarted = false

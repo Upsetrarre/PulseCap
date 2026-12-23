@@ -171,9 +171,8 @@ class RecordingFileManager(
                 val newFullName = if (ext.isNotBlank()) "$sanitized.$ext" else sanitized
                 val uri = Uri.parse(recording.uriString)
 
-                if (uri.scheme == "content" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                    recording.uriString.contains("media")
-                ) {
+                val isMediaStoreUri = uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY
+                if (isMediaStoreUri && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val values = ContentValues().apply {
                         put(MediaStore.Audio.Media.DISPLAY_NAME, newFullName)
                     }
@@ -205,8 +204,11 @@ class RecordingFileManager(
         runCatching {
             val uri = Uri.parse(recording.uriString)
             if (uri.scheme == "content") {
-                if (recording.uriString.contains("media")) {
-                    context.contentResolver.delete(uri, null, null)
+                if (uri.authority == MediaStore.AUTHORITY) {
+                    val deleted = context.contentResolver.delete(uri, null, null)
+                    if (deleted <= 0) {
+                        logManager.log(LogSeverity.WARN, "Storage", "MediaStore delete affected 0 rows for ${recording.fileName}")
+                    }
                 } else {
                     val f = File(legacyDir, recording.fileName)
                     if (f.exists()) f.delete()

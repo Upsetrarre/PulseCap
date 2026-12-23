@@ -947,6 +947,8 @@ class FloatingControlManager(
         val timing = animationTimingForPreset(lastSnapshot.animationPreset)
         val reducedMotion = lastSnapshot.animationPreset.reducedMotion || isSystemReducedMotion()
         buttons.forEachIndexed { idx, btn ->
+            btn.isEnabled = false
+            btn.isClickable = false
             btn.cancelAllAnimations()
             val delayMs = if (reducedMotion || timing.staggerMs == 0L) 0L else (buttons.size - 1 - idx) * (timing.staggerMs / 2L)
             btn.animate()
@@ -1106,7 +1108,14 @@ class FloatingControlManager(
                 }
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
+                private var wasCancelled = false
+
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    wasCancelled = true
+                }
+
                 override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (wasCancelled) return
                     lp.x = targetX
                     lp.y = targetY
                     if (view.isAttachedToWindow) {
@@ -1183,6 +1192,7 @@ class FloatingControlManager(
         waveformSnapAnimator?.cancel()
         waveformSnapAnimator = null
         val v = waveformWindowView
+        v?.animate()?.cancel()
         waveformWindowView = null
         waveformParams = null
         waveformCanvasView = null

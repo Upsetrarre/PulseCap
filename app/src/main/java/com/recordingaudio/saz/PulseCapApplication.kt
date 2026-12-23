@@ -84,6 +84,8 @@ class PulseCapApplication : Application() {
                 }
         }
 
-        fileManager.cleanupStaleTempFiles()
+        appScope.launch {
+            fileManager.cleanupStaleTempFiles()
+        }
     }
 }
