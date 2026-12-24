@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
@@ -388,13 +389,12 @@ fun GitHubUpdatesSettingsCard(
     repoSlug: String,
     updateResult: UpdateCheckResult,
     onToggleAutoCheck: (Boolean) -> Unit,
-    onSaveRepo: (String) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onSaveRepo: (String) -> Unit = {},
     onCheckNow: () -> Unit,
     onOpenReleaseUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val iconSize = (22f * LocalAppScaling.current.appIconScale).dp
-    var repoDraft by remember(repoSlug) { mutableStateOf(repoSlug) }
 
     GlassCard(
         shape = RoundedCornerShape(GlassDefaults.CardCornerRadius),
@@ -451,9 +451,19 @@ fun GitHubUpdatesSettingsCard(
             }
 
             OutlinedTextField(
-                value = repoDraft,
-                onValueChange = { repoDraft = it },
+                value = repoSlug,
+                onValueChange = {},
+                readOnly = true,
+                enabled = false,
                 label = { Text(stringResource(R.string.settings_updates_repo)) },
+                supportingText = { Text("https://github.com/${repoSlug.trim()}/releases/") },
+                trailingIcon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -485,12 +495,7 @@ fun GitHubUpdatesSettingsCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = {
-                        if (repoDraft.trim() != repoSlug.trim()) {
-                            onSaveRepo(repoDraft.trim())
-                        }
-                        onCheckNow()
-                    },
+                    onClick = { onCheckNow() },
                     enabled = !updateResult.isChecking,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier

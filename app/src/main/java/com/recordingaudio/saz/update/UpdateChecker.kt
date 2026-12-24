@@ -29,7 +29,7 @@ import java.net.URL
  */
 object UpdateChecker {
 
-    const val DEFAULT_REPO = "Upsetrarre/Unknown"
+    const val DEFAULT_REPO = "Upsetrarre/PulseCap"
     const val AUTO_CHECK_COOLDOWN_MS = 12L * 60L * 60L * 1000L // 12 hours
     private const val CHANNEL_ID = "audio_recording_updates_channel"
     private const val NOTIFICATION_ID = 2002
@@ -83,7 +83,7 @@ object UpdateChecker {
         val candidate = rawUrl?.trim().orEmpty()
         if (candidate.startsWith("https://github.com/")) return candidate
         val safeRepo = if (isValidRepoSlug(fallbackRepo)) fallbackRepo.trim() else DEFAULT_REPO
-        return "https://github.com/$safeRepo/releases"
+        return "https://github.com/$safeRepo/releases/"
     }
 
     suspend fun checkLatestRelease(
@@ -116,7 +116,7 @@ object UpdateChecker {
                     isChecking = false,
                     currentVersion = currentVersion,
                     latestVersion = currentVersion,
-                    releaseUrl = "https://github.com/$repo/releases",
+                    releaseUrl = "https://github.com/$repo/releases/",
                     isUpdateAvailable = false,
                     checkedAtMs = checkedAt,
                     errorMessage = "No published GitHub releases yet."

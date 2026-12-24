@@ -24,6 +24,8 @@ data class PcmFrameAnalysis(
     val dominantFrequencyHz: Float,
     val waveformBars: FloatArray,
     val roundBars: FloatArray = FloatArray(AudioSignalAnalyzer.VN_BAR_COUNT),
+    val roundLeftBars: FloatArray = FloatArray(AudioSignalAnalyzer.VN_BAR_COUNT),
+    val roundRightBars: FloatArray = FloatArray(AudioSignalAnalyzer.VN_BAR_COUNT),
     val waveformLeftBars: FloatArray,
     val waveformRightBars: FloatArray,
     val spectrumBars: FloatArray
@@ -51,7 +53,12 @@ class AudioSignalAnalyzer(
     maxFreqHz: Int = 18000,
     smoothing: Float = 0.70f,
     scrollDirection: WaveformScrollDirection = WaveformScrollDirection.RIGHT_TO_LEFT,
-    windowDurationMs: Int = DEFAULT_WINDOW_DURATION_MS
+    windowDurationMs: Int = DEFAULT_WINDOW_DURATION_MS,
+    vnBarCount: Int = VN_BAR_COUNT,
+    vnSensitivity: Float = VN_SENSITIVITY,
+    vnScrollSpeed: Int = VN_SCROLL_SPEED,
+    vnSilenceThreshold: Float = VN_SILENCE_THRESHOLD,
+    vnSmoothing: Float = VN_SMOOTHING
 ) {
     private var activeBarCount: Int = barCount.coerceIn(8, 128)
     private var activeFftSize: Int = normalizeFftSize(fftSize)
@@ -60,6 +67,11 @@ class AudioSignalAnalyzer(
     private var activeSmoothing: Float = smoothing.coerceIn(0f, 0.95f)
     private var activeScrollDirection: WaveformScrollDirection = scrollDirection
     private var activeWindowDurationMs: Int = windowDurationMs.coerceIn(MIN_WINDOW_DURATION_MS, MAX_WINDOW_DURATION_MS)
+    private var activeVnBarCount: Int = vnBarCount.coerceIn(24, 120)
+    private var activeVnSensitivity: Float = vnSensitivity.coerceIn(0.2f, 2.0f)
+    private var activeVnScrollSpeed: Int = vnScrollSpeed.coerceIn(1, 8)
+    private var activeVnSilenceThreshold: Float = vnSilenceThreshold.coerceIn(0.0f, 0.06f)
+    private var activeVnSmoothing: Float = vnSmoothing.coerceIn(0.05f, 0.95f)
 
     val barCount: Int get() = activeBarCount
     val fftSize: Int get() = activeFftSize
@@ -79,9 +91,13 @@ class AudioSignalAnalyzer(
     private val monoHistory = FloatArray(MAX_HISTORY_SLOTS) { 0f }
     private val leftHistory = FloatArray(MAX_HISTORY_SLOTS) { 0f }
     private val rightHistory = FloatArray(MAX_HISTORY_SLOTS) { 0f }
-    // Dedicated RoundBars VN 72-bar scrolling history (RMS + noise gate + right-to-left shift)
-    private val vnHistory = FloatArray(VN_BAR_COUNT) { 0f }
+    // Dedicated RoundBars VN scrolling histories shared by Time-Domain & Stereo modes
+    private var vnHistory = FloatArray(activeVnBarCount) { 0f }
+    private var vnLeftHistory = FloatArray(activeVnBarCount) { 0f }
+    private var vnRightHistory = FloatArray(activeVnBarCount) { 0f }
     private var vnSmoothedLevel = 0f
+    private var vnLeftSmoothed = 0f
+    private var vnRightSmoothed = 0f
     private var avgChunkDurationMs: Float = (1024f * 1000f / sampleRate.coerceAtLeast(8000)).coerceIn(4f, 100f)
     private var hasChunkTiming: Boolean = false
 
@@ -99,7 +115,12 @@ class AudioSignalAnalyzer(
         val barCount: Int,
         val smoothing: Float,
         val scrollDirection: WaveformScrollDirection,
-        val windowDurationMs: Int
+        val windowDurationMs: Int,
+        val vnBarCount: Int,
+        val vnSensitivity: Float,
+        val vnScrollSpeed: Int,
+        val vnSilenceThreshold: Float,
+        val vnSmoothing: Float
     )
 
     fun updateRuntimeConfig(
@@ -109,7 +130,12 @@ class AudioSignalAnalyzer(
         barCount: Int = activeBarCount,
         smoothing: Float = activeSmoothing,
         scrollDirection: WaveformScrollDirection = activeScrollDirection,
-        windowDurationMs: Int = activeWindowDurationMs
+        windowDurationMs: Int = activeWindowDurationMs,
+        vnBarCount: Int = activeVnBarCount,
+        vnSensitivity: Float = activeVnSensitivity,
+        vnScrollSpeed: Int = activeVnScrollSpeed,
+        vnSilenceThreshold: Float = activeVnSilenceThreshold,
+        vnSmoothing: Float = activeVnSmoothing
     ) {
         pendingConfig = SpectrumRuntimeConfig(
             fftSize = normalizeFftSize(fftSize),
@@ -118,7 +144,12 @@ class AudioSignalAnalyzer(
             barCount = barCount.coerceIn(8, 128),
             smoothing = smoothing.coerceIn(0f, 0.95f),
             scrollDirection = scrollDirection,
-            windowDurationMs = windowDurationMs.coerceIn(MIN_WINDOW_DURATION_MS, MAX_WINDOW_DURATION_MS)
+            windowDurationMs = windowDurationMs.coerceIn(MIN_WINDOW_DURATION_MS, MAX_WINDOW_DURATION_MS),
+            vnBarCount = vnBarCount.coerceIn(24, 120),
+            vnSensitivity = vnSensitivity.coerceIn(0.2f, 2.0f),
+            vnScrollSpeed = vnScrollSpeed.coerceIn(1, 8),
+            vnSilenceThreshold = vnSilenceThreshold.coerceIn(0.0f, 0.06f),
+            vnSmoothing = vnSmoothing.coerceIn(0.05f, 0.95f)
         )
     }
 
@@ -135,6 +166,17 @@ class AudioSignalAnalyzer(
         activeSmoothing = cfg.smoothing
         activeScrollDirection = cfg.scrollDirection
         activeWindowDurationMs = cfg.windowDurationMs
+        activeVnSensitivity = cfg.vnSensitivity
+        activeVnScrollSpeed = cfg.vnScrollSpeed
+        activeVnSilenceThreshold = cfg.vnSilenceThreshold
+        activeVnSmoothing = cfg.vnSmoothing
+
+        if (cfg.vnBarCount != activeVnBarCount) {
+            activeVnBarCount = cfg.vnBarCount
+            vnHistory = FloatArray(activeVnBarCount) { 0f }
+            vnLeftHistory = FloatArray(activeVnBarCount) { 0f }
+            vnRightHistory = FloatArray(activeVnBarCount) { 0f }
+        }
 
         if (cfg.fftSize != activeFftSize) {
             activeFftSize = cfg.fftSize
@@ -155,7 +197,11 @@ class AudioSignalAnalyzer(
         leftHistory.fill(0f)
         rightHistory.fill(0f)
         vnHistory.fill(0f)
+        vnLeftHistory.fill(0f)
+        vnRightHistory.fill(0f)
         vnSmoothedLevel = 0f
+        vnLeftSmoothed = 0f
+        vnRightSmoothed = 0f
         hasChunkTiming = false
         avgChunkDurationMs = (1024f * 1000f / sampleRate.coerceAtLeast(8000)).coerceIn(4f, 100f)
         lastMonoEnv = 0f
@@ -186,7 +232,9 @@ class AudioSignalAnalyzer(
                 signalState = CaptureSignalState.NO_DATA,
                 dominantFrequencyHz = 0f,
                 waveformBars = FloatArray(waveformBarCount) { 0f },
-                roundBars = FloatArray(VN_BAR_COUNT) { 0f },
+                roundBars = FloatArray(activeVnBarCount) { 0f },
+                roundLeftBars = FloatArray(activeVnBarCount) { 0f },
+                roundRightBars = FloatArray(activeVnBarCount) { 0f },
                 waveformLeftBars = FloatArray(waveformBarCount) { 0f },
                 waveformRightBars = FloatArray(waveformBarCount) { 0f },
                 spectrumBars = FloatArray(activeBarCount) { 0f }
@@ -272,18 +320,23 @@ class AudioSignalAnalyzer(
         val orderedLeft = orderHistory(resampleWindow(leftHistory, windowChunks, waveformBarCount), activeScrollDirection)
         val orderedRight = orderHistory(resampleWindow(rightHistory, windowChunks, waveformBarCount), activeScrollDirection)
 
-        // --- RoundBars VN DSP (pure RMS + 0.015 gate + 0.6 smoothing + shift 2/frame) ---
-        val vnGated = if (allZero || rms < VN_SILENCE_THRESHOLD) 0f else rms
-        val vnTarget = (vnGated * 3.8f * VN_SENSITIVITY).coerceIn(0f, 1f)
-        val vnAlpha = 1f - VN_SMOOTHING.coerceIn(0.05f, 0.95f)
-        vnSmoothedLevel += (vnTarget - vnSmoothedLevel) * vnAlpha
-        if (vnSmoothedLevel < 0.002f) vnSmoothedLevel = 0f
-        val vnSpeed = VN_SCROLL_SPEED.coerceIn(1, vnHistory.size)
-        System.arraycopy(vnHistory, vnSpeed, vnHistory, 0, vnHistory.size - vnSpeed)
-        for (i in (vnHistory.size - vnSpeed) until vnHistory.size) {
-            vnHistory[i] = vnSmoothedLevel
+        // --- RoundBars VN DSP (shared by Time-Domain & Stereo Waveform modes) ---
+        val leftRms = if (frames > 0) sqrt(leftSumSq / frames).toFloat().coerceIn(0f, 1f) else 0f
+        val rightRms = if (ch < 2) leftRms else if (frames > 0) sqrt(rightSumSq / frames).toFloat().coerceIn(0f, 1f) else 0f
+        val vnAlpha = 1f - activeVnSmoothing.coerceIn(0.05f, 0.95f)
+        val vnSpeed = activeVnScrollSpeed.coerceIn(1, vnHistory.size)
+
+        vnSmoothedLevel = stepRoundBarsVn(vnHistory, if (allZero) 0f else rms, vnSmoothedLevel, vnAlpha, vnSpeed)
+        vnLeftSmoothed = stepRoundBarsVn(vnLeftHistory, if (allZero) 0f else leftRms, vnLeftSmoothed, vnAlpha, vnSpeed)
+        vnRightSmoothed = if (ch < 2) {
+            System.arraycopy(vnLeftHistory, 0, vnRightHistory, 0, vnLeftHistory.size)
+            vnLeftSmoothed
+        } else {
+            stepRoundBarsVn(vnRightHistory, if (allZero) 0f else rightRms, vnRightSmoothed, vnAlpha, vnSpeed)
         }
         val orderedVn = orderHistory(vnHistory, activeScrollDirection)
+        val orderedVnLeft = orderHistory(vnLeftHistory, activeScrollDirection)
+        val orderedVnRight = orderHistory(vnRightHistory, activeScrollDirection)
 
         // --- Configurable Radix-2 FFT Frequency Spectrum ---
         real.fill(0f)
@@ -377,10 +430,32 @@ class AudioSignalAnalyzer(
             dominantFrequencyHz = dominantHz,
             waveformBars = orderedMono,
             roundBars = orderedVn,
+            roundLeftBars = orderedVnLeft,
+            roundRightBars = orderedVnRight,
             waveformLeftBars = orderedLeft,
             waveformRightBars = orderedRight,
             spectrumBars = outBars
         )
+    }
+
+    /** Exact roundbars-vn-preset.js DSP step: noise gate -> sensitivity scale -> lerp smoothing -> shift left. */
+    private fun stepRoundBarsVn(
+        history: FloatArray,
+        rawRms: Float,
+        prevSmoothed: Float,
+        alpha: Float,
+        speed: Int
+    ): Float {
+        val gated = if (rawRms < activeVnSilenceThreshold) 0f else rawRms
+        val target = (gated * 3.8f * activeVnSensitivity).coerceIn(0f, 1f)
+        var smoothed = prevSmoothed + (target - prevSmoothed) * alpha
+        if (smoothed < 0.002f) smoothed = 0f
+        val s = speed.coerceIn(1, history.size)
+        System.arraycopy(history, s, history, 0, history.size - s)
+        for (i in (history.size - s) until history.size) {
+            history[i] = smoothed
+        }
+        return smoothed
     }
 
     private fun computePerceptualEnvelope(sumSq: Double, frames: Int, peak: Float): Float {

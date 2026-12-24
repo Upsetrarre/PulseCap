@@ -672,13 +672,13 @@ class PulseCapCoreUnitTest {
         assertFalse(UpdateChecker.isNewerVersion("0.2.1", "0.2.1"))
         assertFalse(UpdateChecker.isNewerVersion("v0.2.1-beta", "0.2.1"))
 
-        assertTrue(UpdateChecker.isValidRepoSlug("Upsetrarre/Unknown"))
+        assertTrue(UpdateChecker.isValidRepoSlug("Upsetrarre/PulseCap"))
         assertFalse(UpdateChecker.isValidRepoSlug("https://evil.com/a/b"))
         assertFalse(UpdateChecker.isValidRepoSlug("invalid-slug"))
 
         assertEquals(
-            "https://github.com/Upsetrarre/Unknown/releases",
-            UpdateChecker.safeReleaseUrl("https://evil.com/fake.apk", "Upsetrarre/Unknown")
+            "https://github.com/Upsetrarre/PulseCap/releases/",
+            UpdateChecker.safeReleaseUrl("https://evil.com/fake.apk", "Upsetrarre/PulseCap")
         )
     }
 

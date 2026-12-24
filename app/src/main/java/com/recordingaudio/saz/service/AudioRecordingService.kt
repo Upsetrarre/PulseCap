@@ -314,7 +314,12 @@ class AudioRecordingService : Service() {
                         barCount = vis.spectrumBarCount,
                         smoothing = vis.spectrumSmoothing,
                         scrollDirection = vis.scrollDirection,
-                        windowDurationMs = vis.waveformWindowMs
+                        windowDurationMs = vis.waveformWindowMs,
+                        vnBarCount = vis.vnBarCount,
+                        vnSensitivity = vis.vnSensitivity,
+                        vnScrollSpeed = vis.vnScrollSpeed,
+                        vnSilenceThreshold = vis.vnSilenceThreshold,
+                        vnSmoothing = vis.vnSmoothing
                     )
                     _snapshot.update { it.copy(visualization = vis, animationPreset = saved.animationPreset) }
                     mainHandler.post {
@@ -436,7 +441,12 @@ class AudioRecordingService : Service() {
                         maxFreqHz = vis.freqMaxHz,
                         smoothing = vis.spectrumSmoothing,
                         scrollDirection = vis.scrollDirection,
-                        windowDurationMs = vis.waveformWindowMs
+                        windowDurationMs = vis.waveformWindowMs,
+                        vnBarCount = vis.vnBarCount,
+                        vnSensitivity = vis.vnSensitivity,
+                        vnScrollSpeed = vis.vnScrollSpeed,
+                        vnSilenceThreshold = vis.vnSilenceThreshold,
+                        vnSmoothing = vis.vnSmoothing
                     )
                     analyzer = pcmAnalyzer
 
@@ -583,7 +593,12 @@ class AudioRecordingService : Service() {
                         maxFreqHz = vis.freqMaxHz,
                         smoothing = vis.spectrumSmoothing,
                         scrollDirection = vis.scrollDirection,
-                        windowDurationMs = vis.waveformWindowMs
+                        windowDurationMs = vis.waveformWindowMs,
+                        vnBarCount = vis.vnBarCount,
+                        vnSensitivity = vis.vnSensitivity,
+                        vnScrollSpeed = vis.vnScrollSpeed,
+                        vnSilenceThreshold = vis.vnSilenceThreshold,
+                        vnSmoothing = vis.vnSmoothing
                     )
                     analyzer = pcmAnalyzer
 
@@ -888,15 +903,27 @@ class AudioRecordingService : Service() {
                         null
                     }
                     val roundList = if (lowPerfVisualizer) {
-                        List(RecordingSnapshot.VN_WAVEFORM_BAR_COUNT) { 0f }
+                        List(activeVisualization.vnBarCount) { 0f }
                     } else {
                         analysis.roundBars.toList()
+                    }
+                    val roundLeftList = if (lowPerfVisualizer) {
+                        List(activeVisualization.vnBarCount) { 0f }
+                    } else {
+                        analysis.roundLeftBars.toList()
+                    }
+                    val roundRightList = if (lowPerfVisualizer) {
+                        List(activeVisualization.vnBarCount) { 0f }
+                    } else {
+                        analysis.roundRightBars.toList()
                     }
                     _snapshot.update { prev ->
                         prev.copy(
                             amplitude = analysis.rms,
                             waveformBars = waveBars,
                             roundWaveformBars = roundList,
+                            roundLeftBars = roundLeftList,
+                            roundRightBars = roundRightList,
                             waveformLeftBars = leftBars,
                             waveformRightBars = rightBars,
                             spectrumBars = bars,

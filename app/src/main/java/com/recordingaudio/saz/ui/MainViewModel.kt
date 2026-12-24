@@ -33,11 +33,15 @@ import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.service.AudioRecordingService
 import com.recordingaudio.saz.update.UpdateChecker
 import java.io.File
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 sealed interface AppScreen {
@@ -55,23 +59,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val recordingSnapshot: StateFlow<RecordingSnapshot> = AudioRecordingService.snapshot
     val playbackState: StateFlow<PlaybackState> = app.playbackManager.state
 
+    private data class LiveColorOverride(
+        val themeEnabled: Boolean? = null,
+        val themeHue: Float? = null,
+        val themeSaturation: Float? = null,
+        val boxTemplate: BoxStyleTemplate? = null,
+        val boxPreset: BoxColorPreset? = null,
+        val boxCustomEnabled: Boolean? = null,
+        val boxHue: Float? = null,
+        val boxSaturation: Float? = null,
+        val visualization: VisualizationSettings? = null
+    ) {
+        fun applyTo(base: UserSettings): UserSettings = base.copy(
+            useCustomThemeColor = themeEnabled ?: base.useCustomThemeColor,
+            themeHue = themeHue ?: base.themeHue,
+            themeSaturation = themeSaturation ?: base.themeSaturation,
+            boxStyleTemplate = boxTemplate ?: base.boxStyleTemplate,
+            boxColorPreset = boxPreset ?: base.boxColorPreset,
+            useCustomBoxColor = boxCustomEnabled ?: base.useCustomBoxColor,
+            boxHue = boxHue ?: base.boxHue,
+            boxSaturation = boxSaturation ?: base.boxSaturation,
+            visualization = visualization ?: base.visualization
+        )
+    }
+
+    private val _colorOverride = MutableStateFlow(LiveColorOverride())
+    private var themeWriteJob: Job? = null
+    private var boxColorWriteJob: Job? = null
+    private var visWriteJob: Job? = null
+
     private val _isSettingsLoaded = MutableStateFlow(false)
     val isSettingsLoaded: StateFlow<Boolean> = _isSettingsLoaded.asStateFlow()
 
-    val settings: StateFlow<UserSettings> = app.settingsRepository.settings
-        .let { flow ->
-            kotlinx.coroutines.flow.flow {
-                flow.collect { value ->
-                    if (!_isSettingsLoaded.value) _isSettingsLoaded.value = true
-                    emit(value)
-                }
-            }
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = UserSettings()
-        )
+    val settings: StateFlow<UserSettings> = combine(
+        app.settingsRepository.settings,
+        _colorOverride
+    ) { persisted, override ->
+        if (!_isSettingsLoaded.value) _isSettingsLoaded.value = true
+        override.applyTo(persisted)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = UserSettings()
+    )
 
     val recordings: StateFlow<List<RecordingEntity>> = app.recordingRepository.recordings.stateIn(
         scope = viewModelScope,
@@ -385,8 +415,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setBoxColorPreset(preset: BoxColorPreset) {
+        boxColorWriteJob?.cancel()
+        val cur = settings.value
+        _colorOverride.update {
+            it.copy(
+                boxPreset = preset,
+                boxCustomEnabled = false,
+                boxHue = cur.boxHue,
+                boxSaturation = cur.boxSaturation
+            )
+        }
         viewModelScope.launch {
             app.settingsRepository.setBoxColorPreset(preset)
+            app.settingsRepository.setBoxCustomColor(false, cur.boxHue, cur.boxSaturation)
+            _colorOverride.update {
+                if (it.boxPreset == preset && it.boxCustomEnabled == false) {
+                    it.copy(boxPreset = null, boxCustomEnabled = null, boxHue = null, boxSaturation = null)
+                } else {
+                    it
+                }
+            }
         }
     }
 
@@ -397,20 +445,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setBoxStyleTemplate(template: BoxStyleTemplate) {
+        _colorOverride.update { it.copy(boxTemplate = template) }
         viewModelScope.launch {
             app.settingsRepository.setBoxStyleTemplate(template)
+            _colorOverride.update { if (it.boxTemplate == template) it.copy(boxTemplate = null) else it }
         }
     }
 
     fun setThemeColor(enabled: Boolean, hue: Float, saturation: Float) {
-        viewModelScope.launch {
-            app.settingsRepository.setThemeColor(enabled, hue, saturation)
+        val safeHue = hue.coerceIn(0f, 360f)
+        val safeSat = saturation.coerceIn(0f, 1f)
+        _colorOverride.update {
+            it.copy(
+                themeEnabled = enabled,
+                themeHue = safeHue,
+                themeSaturation = safeSat
+            )
+        }
+        themeWriteJob?.cancel()
+        themeWriteJob = viewModelScope.launch {
+            delay(100L)
+            app.settingsRepository.setThemeColor(enabled, safeHue, safeSat)
+            _colorOverride.update {
+                if (it.themeEnabled == enabled && it.themeHue == safeHue && it.themeSaturation == safeSat) {
+                    it.copy(themeEnabled = null, themeHue = null, themeSaturation = null)
+                } else {
+                    it
+                }
+            }
         }
     }
 
     fun setBoxCustomColor(enabled: Boolean, hue: Float, saturation: Float) {
-        viewModelScope.launch {
-            app.settingsRepository.setBoxCustomColor(enabled, hue, saturation)
+        val safeHue = hue.coerceIn(0f, 360f)
+        val safeSat = saturation.coerceIn(0f, 1f)
+        _colorOverride.update {
+            it.copy(
+                boxCustomEnabled = enabled,
+                boxHue = safeHue,
+                boxSaturation = safeSat
+            )
+        }
+        boxColorWriteJob?.cancel()
+        boxColorWriteJob = viewModelScope.launch {
+            delay(100L)
+            app.settingsRepository.setBoxCustomColor(enabled, safeHue, safeSat)
+            _colorOverride.update {
+                if (it.boxCustomEnabled == enabled && it.boxHue == safeHue && it.boxSaturation == safeSat) {
+                    it.copy(boxCustomEnabled = null, boxHue = null, boxSaturation = null)
+                } else {
+                    it
+                }
+            }
         }
     }
 
@@ -513,9 +599,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateVisualizationSettings(vis: VisualizationSettings) {
-        viewModelScope.launch {
+        _colorOverride.update { it.copy(visualization = vis) }
+        AudioRecordingService.applyVisualizationSettingsImmediate(vis)
+        visWriteJob?.cancel()
+        visWriteJob = viewModelScope.launch {
+            delay(100L)
             app.settingsRepository.saveVisualizationSettings(vis)
-            AudioRecordingService.applyVisualizationSettingsImmediate(vis)
+            _colorOverride.update { if (it.visualization == vis) it.copy(visualization = null) else it }
             if (recordingSnapshot.value.isCaptureActive ||
                 recordingSnapshot.value.isOverlayVisible ||
                 recordingSnapshot.value.isFloatingWaveformVisible

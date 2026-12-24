@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,18 +73,24 @@ fun MainWaveformVisualizer(
     onToggleFloatingWaveform: (() -> Unit)? = null,
     height: Dp = MainWaveformDefaults.DEFAULT_HEIGHT,
     roundBars: List<Float> = emptyList(),
+    roundLeftBars: List<Float> = emptyList(),
+    roundRightBars: List<Float> = emptyList(),
     modifier: Modifier = Modifier
 ) {
+    val isRoundBarsMode = visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM ||
+        visualization.mode == VisualizationMode.STEREO_WAVEFORM
     val primaryColor = if (visualization.useCustomColor) {
         hsvToColor(visualization.customHue, visualization.customSaturation, 0.98f)
-    } else if (visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM) {
+    } else if (isRoundBarsMode) {
         Color.White
     } else {
         Color(visualization.colorPreset.primaryHex)
     }
     val secondaryColor = if (visualization.useCustomColor) {
         hsvToColor((visualization.customHue + 28f) % 360f, (visualization.customSaturation * 0.92f).coerceIn(0f, 1f), 0.95f)
-    } else if (visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM) {
+    } else if (visualization.mode == VisualizationMode.STEREO_WAVEFORM) {
+        Color.White.copy(alpha = 0.78f)
+    } else if (isRoundBarsMode) {
         Color.White
     } else {
         Color(visualization.colorPreset.secondaryHex)
@@ -230,7 +237,20 @@ fun MainWaveformVisualizer(
             ) {
                 when (visualization.mode) {
                     VisualizationMode.TIME_DOMAIN_WAVEFORM -> {
-                        // RoundBars VN preset: 72 mirrored round bars, flat_dots idle state, right-to-left scrolling
+                        // RoundBars VN preset: mirrored round bars, flat_dots idle state, no guide line
+                        val dotColor = if (isCaptureActive) {
+                            primaryColor.copy(alpha = 0.82f)
+                        } else {
+                            primaryColor.copy(alpha = 0.34f)
+                        }
+                        val customBrush = remember(primaryColor, secondaryColor, visualization.useCustomColor) {
+                            if (visualization.useCustomColor) {
+                                Brush.verticalGradient(listOf(primaryColor, secondaryColor, primaryColor))
+                            } else {
+                                null
+                            }
+                        }
+                        val vnWidthDp = visualization.vnBarWidthPx.coerceIn(1.0f, 8.0f).dp
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -239,25 +259,15 @@ fun MainWaveformVisualizer(
                         ) {
                             val cy = size.height / 2f
                             val sourceBars = if (roundBars.isNotEmpty()) roundBars else bars
-                            val count = if (sourceBars.isNotEmpty()) sourceBars.size else 72
+                            val count = if (sourceBars.isNotEmpty()) sourceBars.size else visualization.vnBarCount
                             val slotW = size.width / count.toFloat()
-                            val barWidth = (3.dp.toPx() * thickness).coerceIn(2f, (slotW * 0.82f).coerceAtLeast(2f))
-                            val dotRadius = (barWidth * 0.52f).coerceIn(1.5f, 4.5f)
+                            val barWidth = vnWidthDp.toPx().coerceIn(1.5f, (slotW * 0.86f).coerceAtLeast(1.5f))
+                            val dotRadius = (barWidth * 0.52f).coerceIn(1.4f, 4.5f)
                             val maxBarHeight = size.height * 0.92f
-                            val dotColor = if (isCaptureActive) {
-                                primaryColor.copy(alpha = 0.82f)
-                            } else {
-                                primaryColor.copy(alpha = 0.34f)
-                            }
-                            val brush = if (visualization.useCustomColor) {
-                                Brush.verticalGradient(listOf(primaryColor, secondaryColor, primaryColor), 0f, size.height)
-                            } else {
-                                Brush.verticalGradient(listOf(primaryColor, primaryColor), 0f, size.height)
-                            }
 
                             for (i in 0 until count) {
                                 val rawAmp = if (showLiveSignal && i < sourceBars.size) {
-                                    (sourceBars[i] * gain).coerceIn(0f, 1f)
+                                    sourceBars[i].coerceIn(0f, 1f)
                                 } else {
                                     0f
                                 }
@@ -270,23 +280,36 @@ fun MainWaveformVisualizer(
                                     )
                                 } else {
                                     val barH = (rawAmp * maxBarHeight).coerceAtLeast(barWidth)
-                                    drawRoundRect(
-                                        brush = brush,
-                                        topLeft = Offset(cx - barWidth / 2f, cy - barH / 2f),
-                                        size = Size(barWidth, barH),
-                                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
-                                    )
+                                    if (customBrush != null) {
+                                        drawRoundRect(
+                                            brush = customBrush,
+                                            topLeft = Offset(cx - barWidth / 2f, cy - barH / 2f),
+                                            size = Size(barWidth, barH),
+                                            cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                        )
+                                    } else {
+                                        drawRoundRect(
+                                            color = primaryColor,
+                                            topLeft = Offset(cx - barWidth / 2f, cy - barH / 2f),
+                                            size = Size(barWidth, barH),
+                                            cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
                     VisualizationMode.STEREO_WAVEFORM -> {
+                        // Unified with RoundBars VN preset: separate L/R channels with flat_dots idle & no guide lines
+                        val dotColorL = if (isCaptureActive) primaryColor.copy(alpha = 0.82f) else primaryColor.copy(alpha = 0.34f)
+                        val dotColorR = if (isCaptureActive) secondaryColor.copy(alpha = 0.78f) else secondaryColor.copy(alpha = 0.30f)
+                        val vnWidthDp = visualization.vnBarWidthPx.coerceIn(1.0f, 8.0f).dp
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(effectiveHeight)
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
                             Canvas(
                                 modifier = Modifier
@@ -297,40 +320,36 @@ fun MainWaveformVisualizer(
                                 val bottomLaneCy = size.height * 0.73f
                                 val laneMaxH = if (isMonoSource) size.height * 0.88f else size.height * 0.42f
 
-                                if (!isMonoSource) {
-                                    drawLine(guideLineColor, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), 1.5f)
-                                }
-                                drawLine(centerLineColor, Offset(0f, topLaneCy), Offset(size.width, topLaneCy), 2f, StrokeCap.Round)
-                                if (!isMonoSource) {
-                                    drawLine(centerLineColor, Offset(0f, bottomLaneCy), Offset(size.width, bottomLaneCy), 2f, StrokeCap.Round)
-                                }
-
-                                if (!showLiveSignal || leftBars.isEmpty()) return@Canvas
-
-                                val count = leftBars.size
+                                val srcL = if (roundLeftBars.isNotEmpty()) roundLeftBars else leftBars
+                                val srcR = if (roundRightBars.isNotEmpty()) roundRightBars else rightBars
+                                val count = if (srcL.isNotEmpty()) srcL.size else visualization.vnBarCount
                                 val slotW = size.width / count.toFloat()
-                                val barWidth = (slotW * 0.62f * thickness).coerceIn(2.5f, (slotW * 0.92f).coerceAtLeast(2.5f))
-                                val minBarH = 3.dp.toPx()
+                                val barWidth = vnWidthDp.toPx().coerceIn(1.5f, (slotW * 0.86f).coerceAtLeast(1.5f))
+                                val dotRadius = (barWidth * 0.52f).coerceIn(1.4f, 4.2f)
 
                                 for (i in 0 until count) {
-                                    val lAmp = (leftBars[i] * gain).coerceIn(0f, 1f)
-                                    val x = i * slotW + (slotW - barWidth) / 2f
-                                    if (lAmp > 0.008f) {
-                                        val lh = (lAmp * laneMaxH).coerceAtLeast(minBarH)
+                                    val cx = i * slotW + slotW / 2f
+                                    val lAmp = if (showLiveSignal && i < srcL.size) srcL[i].coerceIn(0f, 1f) else 0f
+                                    if (lAmp <= 0.002f) {
+                                        drawCircle(color = dotColorL, radius = dotRadius, center = Offset(cx, topLaneCy))
+                                    } else {
+                                        val lh = (lAmp * laneMaxH).coerceAtLeast(barWidth)
                                         drawRoundRect(
                                             color = primaryColor,
-                                            topLeft = Offset(x, topLaneCy - lh / 2f),
+                                            topLeft = Offset(cx - barWidth / 2f, topLaneCy - lh / 2f),
                                             size = Size(barWidth, lh),
                                             cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
                                         )
                                     }
-                                    if (!isMonoSource && i < rightBars.size) {
-                                        val rAmp = (rightBars[i] * gain).coerceIn(0f, 1f)
-                                        if (rAmp > 0.008f) {
-                                            val rh = (rAmp * laneMaxH).coerceAtLeast(minBarH)
+                                    if (!isMonoSource) {
+                                        val rAmp = if (showLiveSignal && i < srcR.size) srcR[i].coerceIn(0f, 1f) else 0f
+                                        if (rAmp <= 0.002f) {
+                                            drawCircle(color = dotColorR, radius = dotRadius, center = Offset(cx, bottomLaneCy))
+                                        } else {
+                                            val rh = (rAmp * laneMaxH).coerceAtLeast(barWidth)
                                             drawRoundRect(
                                                 color = secondaryColor,
-                                                topLeft = Offset(x, bottomLaneCy - rh / 2f),
+                                                topLeft = Offset(cx - barWidth / 2f, bottomLaneCy - rh / 2f),
                                                 size = Size(barWidth, rh),
                                                 cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
                                             )
@@ -343,13 +362,13 @@ fun MainWaveformVisualizer(
                                 Text(
                                     text = "L",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = primaryColor.copy(alpha = 0.85f),
+                                    color = primaryColor.copy(alpha = 0.72f),
                                     modifier = Modifier.align(Alignment.TopStart)
                                 )
                                 Text(
                                     text = "R",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = secondaryColor.copy(alpha = 0.85f),
+                                    color = secondaryColor.copy(alpha = 0.72f),
                                     modifier = Modifier.align(Alignment.BottomStart)
                                 )
                             }
@@ -357,6 +376,9 @@ fun MainWaveformVisualizer(
                     }
 
                     VisualizationMode.FREQUENCY_SPECTRUM -> {
+                        val spectrumBrush = remember(primaryColor, secondaryColor) {
+                            Brush.verticalGradient(listOf(primaryColor, secondaryColor))
+                        }
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -375,7 +397,6 @@ fun MainWaveformVisualizer(
                             val barWidth = (slotW * 0.68f * thickness).coerceIn(2f, (slotW * 0.94f).coerceAtLeast(2f))
                             val maxH = size.height * 0.96f
                             val minH = 3.dp.toPx()
-                            val brush = Brush.verticalGradient(listOf(primaryColor, secondaryColor), 0f, size.height)
 
                             for (i in 0 until count) {
                                 val amp = (spectrumBars[i] * gain).coerceIn(0f, 1f)
@@ -383,7 +404,7 @@ fun MainWaveformVisualizer(
                                 val bh = (amp * maxH).coerceAtLeast(minH)
                                 val x = i * slotW + (slotW - barWidth) / 2f
                                 drawRoundRect(
-                                    brush = brush,
+                                    brush = spectrumBrush,
                                     topLeft = Offset(x, size.height - bh),
                                     size = Size(barWidth, bh),
                                     cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)

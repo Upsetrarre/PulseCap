@@ -538,6 +538,8 @@ private fun CaptureConsoleCard(
                 rightBars = snapshot.waveformRightBars,
                 spectrumBars = snapshot.spectrumBars,
                 roundBars = snapshot.roundWaveformBars,
+                roundLeftBars = snapshot.roundLeftBars,
+                roundRightBars = snapshot.roundRightBars,
                 visualization = snapshot.visualization,
                 recordingState = snapshot.state,
                 isCaptureActive = snapshot.isCaptureActive,

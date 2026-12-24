@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -21,11 +22,16 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -47,6 +53,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.AudioSourceMode
 import com.recordingaudio.saz.model.BackgroundTemplate
+import com.recordingaudio.saz.model.BoxStyleTemplate
 import com.recordingaudio.saz.model.LogSeverity
 import com.recordingaudio.saz.model.RecordingEntity
 import com.recordingaudio.saz.permissions.PermissionManager
@@ -90,6 +98,8 @@ import com.recordingaudio.saz.ui.screens.SavedAudioScreen
 import com.recordingaudio.saz.ui.screens.SettingsScreen
 import com.recordingaudio.saz.ui.theme.PulseCapTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -165,7 +175,9 @@ private fun PulseCapRoot(
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val isSettingsLoaded by viewModel.isSettingsLoaded.collectAsStateWithLifecycle()
-    val snapshot by viewModel.recordingSnapshot.collectAsStateWithLifecycle()
+    val lastSnapshotError by remember(viewModel) {
+        viewModel.recordingSnapshot.map { it.lastError }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val recordings by viewModel.recordings.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
@@ -221,14 +233,19 @@ private fun PulseCapRoot(
         viewModel.hasAttemptedAutoPreview = true
         pendingStartRecordingAfterConsent = startRecordingAfter
         val mgr = activity.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val consentIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        } else {
+            mgr.createScreenCaptureIntent()
+        }
         runCatching {
-            mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+            mediaProjectionLauncher.launch(consentIntent)
         }.onFailure {
             isLaunchingProjectionConsent = false
         }
     }
 
-    // Refresh permissions, codec caps, overlay, and prompt once for live preview if not active
+    // Refresh permissions, codec caps, storage, and overlay on resume (no auto permission prompts on launch)
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -239,17 +256,6 @@ private fun PulseCapRoot(
                 viewModel.checkPendingCrash()
                 viewModel.notifyUserActivity()
                 viewModel.syncOverlayIfEnabled()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                    settings.audioSourceMode == AudioSourceMode.INTERNAL &&
-                    !viewModel.recordingSnapshot.value.isCaptureActive &&
-                    !viewModel.hasAttemptedAutoPreview &&
-                    !viewModel.userDeclinedProjection &&
-                    !waitingForRecordAudioThenCapture &&
-                    !isLaunchingProjectionConsent &&
-                    viewModel.isRecordAudioGranted()
-                ) {
-                    launchMediaProjectionConsent(startRecordingAfter = false)
-                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -257,8 +263,8 @@ private fun PulseCapRoot(
     }
 
     // Reset decline latch if the system revoked an active session so the user can reconnect cleanly
-    LaunchedEffect(snapshot.lastError) {
-        if (snapshot.lastError?.contains("Capture session ended") == true) {
+    LaunchedEffect(lastSnapshotError) {
+        if (lastSnapshotError?.contains("Capture session ended") == true) {
             viewModel.userDeclinedProjection = false
         }
     }
@@ -343,7 +349,9 @@ private fun PulseCapRoot(
             Toast.makeText(activity, "Internal AudioPlaybackCapture requires Android 10+.", Toast.LENGTH_LONG).show()
             return
         }
-        if (snapshot.isCaptureActive && snapshot.audioSourceMode == settings.audioSourceMode) return
+        if (viewModel.recordingSnapshot.value.isCaptureActive &&
+            viewModel.recordingSnapshot.value.audioSourceMode == settings.audioSourceMode
+        ) return
         viewModel.userDeclinedProjection = false
         pendingStartRecordingAfterConsent = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -386,7 +394,8 @@ private fun PulseCapRoot(
             return
         }
         // Reuse existing active capture session ONLY if it matches the selected source mode
-        if (snapshot.isCaptureActive && snapshot.audioSourceMode == settings.audioSourceMode) {
+        val currentSnap = viewModel.recordingSnapshot.value
+        if (currentSnap.isCaptureActive && currentSnap.audioSourceMode == settings.audioSourceMode) {
             viewModel.startRecordingWithExistingSession(settings.audioQualityPreset)
             return
         }
@@ -465,7 +474,10 @@ private fun PulseCapRoot(
     fun openReleaseUrl(rawUrl: String) {
         val safeUrl = UpdateChecker.safeReleaseUrl(rawUrl, settings.updateRepo)
         runCatching {
-            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+            }
+            activity.startActivity(viewIntent)
         }.onFailure { err ->
             scope.launch { snackbarHostState.showSnackbar("Unable to open link: ${err.message}") }
         }
@@ -552,17 +564,28 @@ private fun PulseCapRoot(
                 currentScreen == AppScreen.SavedAudio ||
                 currentScreen == AppScreen.Settings
 
+            val shouldRecordContent = showBottomNav &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                !settings.lowPerformanceVisualizer &&
+                settings.boxStyleTemplate != BoxStyleTemplate.STATIC
+
             Box(modifier = Modifier.fillMaxSize()) {
                 // Scrollable content recorded into contentLayer so the floating liquid-glass dock blurs it in real time
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .drawWithContent {
-                            contentLayer.record {
-                                this@drawWithContent.drawContent()
+                        .then(
+                            if (shouldRecordContent) {
+                                Modifier.drawWithContent {
+                                    contentLayer.record {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawLayer(contentLayer)
+                                }
+                            } else {
+                                Modifier
                             }
-                            drawLayer(contentLayer)
-                        }
+                        )
                         .graphicsLayer {
                             val p = launchProgress.value
                             alpha = p
@@ -572,11 +595,39 @@ private fun PulseCapRoot(
                             translationY = (1f - p) * 12.dp.toPx()
                         }
                 ) {
+                    val saveableStateHolder = rememberSaveableStateHolder()
                     AnimatedContent(
                         targetState = currentScreen,
                         transitionSpec = {
-                            val ms = if (reducedMotion) 0 else settings.animationPreset.transitionDurationMs
-                            fadeIn(tween(ms)) togetherWith fadeOut(tween(ms))
+                            if (reducedMotion) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else {
+                                val fromOrder = screenOrder(initialState)
+                                val toOrder = screenOrder(targetState)
+                                val forward = toOrder >= fromOrder
+                                val duration = settings.animationPreset.transitionDurationMs.coerceIn(160, 260)
+                                val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(
+                                    durationMillis = duration,
+                                    easing = FastOutSlowInEasing
+                                )
+                                val enterFadeSpec = tween<Float>(
+                                    durationMillis = duration,
+                                    easing = FastOutSlowInEasing
+                                )
+                                val exitFadeSpec = tween<Float>(
+                                    durationMillis = (duration * 0.72f).toInt().coerceAtLeast(110),
+                                    easing = FastOutSlowInEasing
+                                )
+                                val enter = slideInHorizontally(animationSpec = slideSpec) { width ->
+                                    val shift = (width * 0.12f).toInt()
+                                    if (forward) shift else -shift
+                                } + fadeIn(animationSpec = enterFadeSpec)
+                                val exit = slideOutHorizontally(animationSpec = slideSpec) { width ->
+                                    val shift = (width * 0.08f).toInt()
+                                    if (forward) -shift else shift
+                                } + fadeOut(animationSpec = exitFadeSpec)
+                                (enter togetherWith exit).using(SizeTransform(clip = false))
+                            }
                         },
                         label = "screen_transition",
                         modifier = Modifier
@@ -587,37 +638,41 @@ private fun PulseCapRoot(
                                 )
                             )
                     ) { screen ->
+                        saveableStateHolder.SaveableStateProvider(key = screen) {
                         when (screen) {
-                        AppScreen.Home -> HomeScreen(
-                            snapshot = snapshot,
-                            settings = settings,
-                            onStartRequested = { requestStartCapture() },
-                            onPause = { viewModel.pauseRecording() },
-                            onResume = { viewModel.resumeRecording() },
-                            onStop = { viewModel.stopRecording() },
-                            onDismissBanner = { viewModel.dismissRecordingBanner() },
-                            onOpenLogs = { viewModel.navigateTo(AppScreen.Logs) },
-                            onOpenQualityDialog = { showQualityDialog = true },
-                            onToggleFloatingWaveform = {
-                                if (!snapshot.isFloatingWaveformVisible && !viewModel.isOverlayGranted()) {
-                                    viewModel.openPermissionSettings(PermissionManager.ID_OVERLAY)
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("Enable 'Display over other apps' to show the floating waveform.")
+                        AppScreen.Home -> {
+                            val homeSnapshot by viewModel.recordingSnapshot.collectAsStateWithLifecycle()
+                            HomeScreen(
+                                snapshot = homeSnapshot,
+                                settings = settings,
+                                onStartRequested = { requestStartCapture() },
+                                onPause = { viewModel.pauseRecording() },
+                                onResume = { viewModel.resumeRecording() },
+                                onStop = { viewModel.stopRecording() },
+                                onDismissBanner = { viewModel.dismissRecordingBanner() },
+                                onOpenLogs = { viewModel.navigateTo(AppScreen.Logs) },
+                                onOpenQualityDialog = { showQualityDialog = true },
+                                onToggleFloatingWaveform = {
+                                    if (!viewModel.recordingSnapshot.value.isFloatingWaveformVisible && !viewModel.isOverlayGranted()) {
+                                        viewModel.openPermissionSettings(PermissionManager.ID_OVERLAY)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Enable 'Display over other apps' to show the floating waveform.")
+                                        }
+                                    } else {
+                                        viewModel.toggleFloatingWaveform()
                                     }
-                                } else {
-                                    viewModel.toggleFloatingWaveform()
-                                }
-                            },
-                            onEnableCapturePreview = { requestEnablePreview() },
-                            onStopCapturePreview = { viewModel.stopCapturePreview() },
-                            onSelectAudioSourceMode = { viewModel.setAudioSourceMode(it) },
-                            updateResult = updateState,
-                            onOpenUpdateUrl = { openReleaseUrl(it) },
-                            storageInfo = storageInfo,
-                            hasPendingCrash = !pendingCrash.isNullOrBlank(),
-                            onOpenBugReport = { viewModel.navigateTo(AppScreen.Logs) },
-                            onDismissCrash = { viewModel.dismissPendingCrash() }
-                        )
+                                },
+                                onEnableCapturePreview = { requestEnablePreview() },
+                                onStopCapturePreview = { viewModel.stopCapturePreview() },
+                                onSelectAudioSourceMode = { viewModel.setAudioSourceMode(it) },
+                                updateResult = updateState,
+                                onOpenUpdateUrl = { openReleaseUrl(it) },
+                                storageInfo = storageInfo,
+                                hasPendingCrash = !pendingCrash.isNullOrBlank(),
+                                onOpenBugReport = { viewModel.navigateTo(AppScreen.Logs) },
+                                onDismissCrash = { viewModel.dismissPendingCrash() }
+                            )
+                        }
 
                         AppScreen.SavedAudio -> SavedAudioScreen(
                             recordings = recordings,
@@ -785,10 +840,12 @@ private fun PulseCapRoot(
                         )
 
                         AppScreen.About -> AboutScreen(
-                            onBack = { viewModel.navigateBack() }
+                            onBack = { viewModel.navigateBack() },
+                            onOpenUrl = { openReleaseUrl(it) }
                         )
+                        }
+                        }
                     }
-                }
                 }
 
                 // Snackbar positioned cleanly above the floating bottom dock
@@ -830,4 +887,13 @@ private fun PulseCapRoot(
         }
     }
     }
+}
+
+private fun screenOrder(screen: AppScreen): Int = when (screen) {
+    AppScreen.Home -> 0
+    AppScreen.SavedAudio -> 1
+    AppScreen.Settings -> 2
+    AppScreen.Permissions,
+    AppScreen.Logs,
+    AppScreen.About -> 3
 }

@@ -239,10 +239,12 @@ class FloatingControlManager(
             contentDescription = "Audio Recording controls"
         }
 
-        val ringBg = GradientDrawable().apply {
+        val ringBg = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Color.parseColor("#CC282A30"), Color.parseColor("#B816181C"))
+        ).apply {
             shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#E6141B26"))
-            setStroke(dp(2), Color.parseColor("#AA38BDF8"))
+            setStroke(dp(1), Color.parseColor("#44FFFFFF"))
         }
         bubbleCircle.background = ringBg
 
@@ -276,11 +278,13 @@ class FloatingControlManager(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             typeface = Typeface.MONOSPACE
             setPadding(dp(5), dp(1), dp(5), dp(1))
-            background = GradientDrawable().apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#C223252A"), Color.parseColor("#B214161A"))
+            ).apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(8).toFloat()
-                setColor(Color.parseColor("#CC0F172A"))
-                setStroke(dp(1), Color.parseColor("#5538BDF8"))
+                setStroke(dp(1), Color.parseColor("#2EFFFFFF"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -459,11 +463,9 @@ class FloatingControlManager(
         if (snapshot.isFloatingWaveformVisible) {
             showWaveformWindowIfNeeded()
             val bgAlpha = (snapshot.visualization.backgroundOpacity.coerceIn(0.10f, 0.95f) * 255f).roundToInt()
-            val strokeColor = Color.parseColor(snapshot.visualization.colorPreset.secondaryArgb)
-            val strokeAlpha = Color.argb(95, Color.red(strokeColor), Color.green(strokeColor), Color.blue(strokeColor))
             (waveformWindowView?.background as? GradientDrawable)?.apply {
-                setColor(Color.argb(bgAlpha, 0x10, 0x16, 0x22))
-                setStroke(dp(1), strokeAlpha)
+                setColor(Color.argb(bgAlpha, 0x1A, 0x1B, 0x1F))
+                setStroke(dp(1), Color.argb(38, 255, 255, 255))
             }
             waveformCanvasView?.updateState(
                 bars = snapshot.waveformBars,
@@ -471,6 +473,8 @@ class FloatingControlManager(
                 rightBars = snapshot.waveformRightBars,
                 spectrumBars = snapshot.spectrumBars,
                 roundBars = snapshot.roundWaveformBars,
+                roundLeftBars = snapshot.roundLeftBars,
+                roundRightBars = snapshot.roundRightBars,
                 visualization = snapshot.visualization,
                 channelCount = snapshot.diagnostics.channelCount,
                 isCaptureActive = snapshot.isCaptureActive,
@@ -523,8 +527,8 @@ class FloatingControlManager(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#D8101622"))
-                setStroke(dp(1), Color.parseColor("#5538BDF8"))
+                setColor(Color.parseColor("#B81A1B1F"))
+                setStroke(dp(1), Color.parseColor("#26FFFFFF"))
             }
         }
 
@@ -734,10 +738,12 @@ class FloatingControlManager(
                 leftMargin = (anchorLocalX - bubbleSizePx / 2f).roundToInt()
                 topMargin = (anchorLocalY - bubbleSizePx / 2f).roundToInt()
             }
-            background = GradientDrawable().apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#D42C2E35"), Color.parseColor("#BE17191E"))
+            ).apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#F0141B26"))
-                setStroke(dp(2), Color.parseColor("#CC38BDF8"))
+                setStroke(dp(1), Color.parseColor("#40FFFFFF"))
             }
             elevation = dp(6).toFloat()
             contentDescription = "Collapse recording controls"
@@ -995,40 +1001,41 @@ class FloatingControlManager(
 
     private fun updateBubbleVisuals(snapshot: RecordingSnapshot) {
         val dotBg = bubbleSignalDot?.background as? GradientDrawable
+        val strokePx = dp(1)
         when (snapshot.state) {
             RecordingState.RECORDING -> {
                 val accent = signalAccentHex(snapshot.diagnostics.signalState)
-                bubbleRingBg?.setStroke(dp(2), Color.parseColor("#F43F5E"))
-                bubbleIconView?.iconColor = Color.parseColor("#38BDF8")
+                bubbleRingBg?.setStroke(dp(1).coerceAtLeast(2), Color.parseColor("#B8F43F5E"))
+                bubbleIconView?.iconColor = Color.parseColor("#F8FAFC")
                 dotBg?.setColor(Color.parseColor(accent))
                 bubbleSignalDot?.visibility = View.VISIBLE
                 bubbleTimerText?.text = RecordingFileManager.formatDuration(snapshot.durationMs)
                 bubbleTimerText?.visibility = View.VISIBLE
             }
             RecordingState.PAUSED -> {
-                bubbleRingBg?.setStroke(dp(2), Color.parseColor("#F59E0B"))
-                bubbleIconView?.iconColor = Color.parseColor("#F59E0B")
+                bubbleRingBg?.setStroke(dp(1).coerceAtLeast(2), Color.parseColor("#AAF59E0B"))
+                bubbleIconView?.iconColor = Color.parseColor("#FDE68A")
                 dotBg?.setColor(Color.parseColor("#F59E0B"))
                 bubbleSignalDot?.visibility = View.VISIBLE
                 bubbleTimerText?.text = RecordingFileManager.formatDuration(snapshot.durationMs)
                 bubbleTimerText?.visibility = View.VISIBLE
             }
             RecordingState.STARTING, RecordingState.STOPPING -> {
-                bubbleRingBg?.setStroke(dp(2), Color.parseColor("#38BDF8"))
-                bubbleIconView?.iconColor = Color.parseColor("#38BDF8")
+                bubbleRingBg?.setStroke(strokePx, Color.parseColor("#7038BDF8"))
+                bubbleIconView?.iconColor = Color.parseColor("#BAE6FD")
                 bubbleSignalDot?.visibility = View.GONE
                 bubbleTimerText?.visibility = View.GONE
             }
             RecordingState.IDLE -> {
                 if (snapshot.isCaptureActive) {
                     val accent = signalAccentHex(snapshot.diagnostics.signalState)
-                    bubbleRingBg?.setStroke(dp(2), Color.parseColor("#2DD4BF"))
-                    bubbleIconView?.iconColor = Color.parseColor("#2DD4BF")
+                    bubbleRingBg?.setStroke(strokePx, Color.parseColor("#772DD4BF"))
+                    bubbleIconView?.iconColor = Color.parseColor("#CCFBF1")
                     dotBg?.setColor(Color.parseColor(accent))
                     bubbleSignalDot?.visibility = View.VISIBLE
                 } else {
-                    bubbleRingBg?.setStroke(dp(2), Color.parseColor("#AA38BDF8"))
-                    bubbleIconView?.iconColor = Color.parseColor("#E2E8F0")
+                    bubbleRingBg?.setStroke(strokePx, Color.parseColor("#3EFFFFFF"))
+                    bubbleIconView?.iconColor = Color.parseColor("#F1F5F9")
                     bubbleSignalDot?.visibility = View.GONE
                 }
                 bubbleTimerText?.visibility = View.GONE
@@ -1053,28 +1060,32 @@ class FloatingControlManager(
 
         startResumeBtn?.setVisualState(
             enabled = canStartOrResume,
-            fillHex = if (state == RecordingState.PAUSED) "#F00D9488" else "#F01E293B",
-            strokeHex = if (canStartOrResume) "#38BDF8" else "#334755",
-            iconHex = if (canStartOrResume) "#F8FAFC" else "#64748B",
+            topFillHex = if (state == RecordingState.PAUSED) "#C814736D" else "#C82C2E36",
+            bottomFillHex = if (state == RecordingState.PAUSED) "#B40B4946" else "#B418191E",
+            strokeHex = if (canStartOrResume) "#55FFFFFF" else "#20FFFFFF",
+            iconHex = if (canStartOrResume) "#F8FAFC" else "#737A86",
             kindOverride = if (state == RecordingState.IDLE) OverlayIconKind.RECORD_DOT else OverlayIconKind.START_RESUME
         )
         pauseBtn?.setVisualState(
             enabled = canPause,
-            fillHex = "#F01E293B",
-            strokeHex = if (canPause) "#F59E0B" else "#334755",
-            iconHex = if (canPause) "#FBBF24" else "#64748B"
+            topFillHex = if (canPause) "#C86A4A18" else "#B826282E",
+            bottomFillHex = if (canPause) "#B43D290D" else "#A817181C",
+            strokeHex = if (canPause) "#66FBBF24" else "#20FFFFFF",
+            iconHex = if (canPause) "#FDE68A" else "#737A86"
         )
         stopBtn?.setVisualState(
             enabled = canStop,
-            fillHex = if (canStop) "#F03B1822" else "#F01E293B",
-            strokeHex = if (canStop) "#F43F5E" else "#334755",
-            iconHex = if (canStop) "#FB7185" else "#64748B"
+            topFillHex = if (canStop) "#C86D2430" else "#B826282E",
+            bottomFillHex = if (canStop) "#B440121B" else "#A817181C",
+            strokeHex = if (canStop) "#66FB7185" else "#20FFFFFF",
+            iconHex = if (canStop) "#FFE4E6" else "#737A86"
         )
         waveformBtn?.setVisualState(
             enabled = true,
-            fillHex = if (waveOn) "#F00E7490" else "#F01E293B",
-            strokeHex = if (waveOn) "#2DD4BF" else "#64748B",
-            iconHex = if (waveOn) "#F0FDFA" else "#94A3B8",
+            topFillHex = if (waveOn) "#C8196472" else "#C22A2C33",
+            bottomFillHex = if (waveOn) "#B40C3B44" else "#AE17191E",
+            strokeHex = if (waveOn) "#665EEAD4" else "#30FFFFFF",
+            iconHex = if (waveOn) "#F0FDFA" else "#B4BCC8",
             kindOverride = if (waveOn) OverlayIconKind.WAVEFORM else OverlayIconKind.WAVEFORM_OFF
         )
     }
@@ -1455,12 +1466,16 @@ private class CircularActionButton(
 
     var reducedMotion: Boolean = false
 
-    private val bg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private val bg = GradientDrawable(
+        GradientDrawable.Orientation.TOP_BOTTOM,
+        intArrayOf(Color.parseColor("#C82C2E36"), Color.parseColor("#B418191E"))
+    ).apply { shape = GradientDrawable.OVAL }
     private val flashBg = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(Color.WHITE)
     }
     private val circleVisual = FrameLayout(context)
+    private val sheenView = GlassSphereSheenView(context)
     private val glassFlashView = View(context)
     private val iconView = OverlayIconView(context, kind)
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -1478,10 +1493,17 @@ private class CircularActionButton(
         circleVisual.apply {
             layoutParams = LayoutParams(visualSizePx, visualSizePx, Gravity.CENTER)
             background = bg
-            elevation = (visualSizePx * 0.22f)
+            elevation = (visualSizePx * 0.24f)
             isClickable = false
             isFocusable = false
         }
+
+        sheenView.apply {
+            layoutParams = LayoutParams(visualSizePx, visualSizePx, Gravity.CENTER)
+            isClickable = false
+            isFocusable = false
+        }
+        circleVisual.addView(sheenView)
 
         val iconSize = (visualSizePx * 0.48f).roundToInt()
         iconView.isClickable = false
@@ -1618,22 +1640,63 @@ private class CircularActionButton(
 
     fun setVisualState(
         enabled: Boolean,
-        fillHex: String,
+        topFillHex: String,
+        bottomFillHex: String,
         strokeHex: String,
         iconHex: String,
         kindOverride: OverlayIconKind? = null
     ) {
         isEnabled = enabled
         isClickable = enabled
-        alpha = if (enabled) 1f else 0.55f
-        bg.setColor(Color.parseColor(fillHex))
+        alpha = if (enabled) 1f else 0.62f
+        bg.colors = intArrayOf(Color.parseColor(topFillHex), Color.parseColor(bottomFillHex))
         val strokePx = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP, 1.5f, resources.displayMetrics
+            TypedValue.COMPLEX_UNIT_DIP, 1f, resources.displayMetrics
         ).roundToInt().coerceAtLeast(1)
         bg.setStroke(strokePx, Color.parseColor(strokeHex))
         kindOverride?.let { iconView.kind = it }
         iconView.iconColor = Color.parseColor(iconHex)
         iconView.invalidate()
+        sheenView.invalidate()
+    }
+}
+
+/** Draws a delicate liquid-glass inner crescent highlight on circular popup tool icons. */
+private class GlassSphereSheenView(context: Context) : View(context) {
+    private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val arcRect = RectF()
+    private var lastH = -1
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        if (lastH != height) {
+            lastH = height
+            sheenPaint.shader = LinearGradient(
+                0f, 0f, 0f, h * 0.56f,
+                intArrayOf(Color.argb(56, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            rimPaint.shader = LinearGradient(
+                0f, 0f, 0f, h,
+                intArrayOf(Color.argb(82, 255, 255, 255), Color.argb(0, 255, 255, 255), Color.argb(24, 255, 255, 255)),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        val inset = w * 0.14f
+        canvas.drawOval(inset, h * 0.08f, w - inset, h * 0.52f, sheenPaint)
+        val rimInset = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f, resources.displayMetrics)
+        rimPaint.strokeWidth = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 0.9f, resources.displayMetrics)
+        arcRect.set(rimInset, rimInset, w - rimInset, h - rimInset)
+        canvas.drawOval(arcRect, rimPaint)
     }
 }
 
@@ -1662,62 +1725,75 @@ private class OverlayIconView(
         when (kind) {
             OverlayIconKind.BRAND_BUBBLE, OverlayIconKind.WAVEFORM, OverlayIconKind.WAVEFORM_OFF -> {
                 paint.style = Paint.Style.FILL
-                val barHeights = floatArrayOf(0.36f, 0.78f, 0.56f, 0.88f, 0.42f)
+                val barHeights = floatArrayOf(0.32f, 0.72f, 0.52f, 0.86f, 0.38f)
                 val count = barHeights.size
-                val barW = (w * 0.10f).coerceAtLeast(2f)
+                val barW = (w * 0.11f).coerceAtLeast(2.2f)
                 val gap = (w - barW * count) / (count + 1)
                 for (i in 0 until count) {
-                    val bh = h * barHeights[i]
+                    val bh = (h * barHeights[i]).coerceAtLeast(barW)
                     val left = gap + i * (barW + gap)
                     val top = cy - bh / 2f
                     rect.set(left, top, left + barW, top + bh)
                     canvas.drawRoundRect(rect, barW / 2f, barW / 2f, paint)
                 }
                 if (kind == OverlayIconKind.WAVEFORM_OFF) {
+                    val slashW = (w * 0.085f).coerceAtLeast(2f)
                     paint.style = Paint.Style.STROKE
-                    paint.strokeWidth = (w * 0.09f).coerceAtLeast(2f)
-                    canvas.drawLine(w * 0.14f, h * 0.84f, w * 0.86f, h * 0.16f, paint)
+                    paint.strokeWidth = slashW * 1.9f
+                    paint.color = Color.argb(190, 22, 24, 28)
+                    canvas.drawLine(w * 0.16f, h * 0.84f, w * 0.84f, h * 0.16f, paint)
+                    paint.color = iconColor
+                    paint.strokeWidth = slashW
+                    canvas.drawLine(w * 0.16f, h * 0.84f, w * 0.84f, h * 0.16f, paint)
                 }
             }
             OverlayIconKind.RECORD_DOT -> {
+                // Soft outer glass ring + crisp coral-ruby inner dot
+                val outerR = minOf(w, h) * 0.37f
                 paint.style = Paint.Style.STROKE
-                paint.strokeWidth = (w * 0.09f).coerceAtLeast(2f)
-                canvas.drawCircle(cx, cy, minOf(w, h) * 0.36f, paint)
+                paint.strokeWidth = (w * 0.085f).coerceAtLeast(2f)
+                paint.color = Color.argb(175, Color.red(iconColor), Color.green(iconColor), Color.blue(iconColor))
+                canvas.drawCircle(cx, cy, outerR, paint)
                 paint.style = Paint.Style.FILL
-                paint.color = Color.parseColor("#F43F5E")
-                canvas.drawCircle(cx, cy, minOf(w, h) * 0.21f, paint)
+                paint.color = Color.argb(65, 244, 63, 94)
+                canvas.drawCircle(cx, cy, minOf(w, h) * 0.27f, paint)
+                paint.color = Color.parseColor("#FB7185")
+                canvas.drawCircle(cx, cy, minOf(w, h) * 0.19f, paint)
             }
             OverlayIconKind.START_RESUME -> {
+                // Sleek rounded-corner play triangle
                 paint.style = Paint.Style.FILL
                 path.reset()
-                path.moveTo(w * 0.30f, h * 0.20f)
-                path.lineTo(w * 0.80f, cy)
-                path.lineTo(w * 0.30f, h * 0.80f)
+                path.moveTo(w * 0.34f, h * 0.21f)
+                path.lineTo(w * 0.78f, cy)
+                path.lineTo(w * 0.34f, h * 0.79f)
                 path.close()
+                paint.pathEffect = android.graphics.CornerPathEffect(minOf(w, h) * 0.09f)
                 canvas.drawPath(path, paint)
+                paint.pathEffect = null
             }
             OverlayIconKind.PAUSE -> {
                 paint.style = Paint.Style.FILL
-                val bw = w * 0.20f
-                val bh = h * 0.62f
+                val bw = w * 0.19f
+                val bh = h * 0.58f
                 val top = cy - bh / 2f
-                rect.set(w * 0.23f, top, w * 0.23f + bw, top + bh)
-                canvas.drawRoundRect(rect, bw / 3f, bw / 3f, paint)
+                rect.set(w * 0.24f, top, w * 0.24f + bw, top + bh)
+                canvas.drawRoundRect(rect, bw / 2f, bw / 2f, paint)
                 rect.set(w * 0.57f, top, w * 0.57f + bw, top + bh)
-                canvas.drawRoundRect(rect, bw / 3f, bw / 3f, paint)
+                canvas.drawRoundRect(rect, bw / 2f, bw / 2f, paint)
             }
             OverlayIconKind.STOP -> {
                 paint.style = Paint.Style.FILL
-                val s = minOf(w, h) * 0.54f
-                val r = s * 0.18f
+                val s = minOf(w, h) * 0.52f
+                val r = s * 0.28f
                 rect.set(cx - s / 2f, cy - s / 2f, cx + s / 2f, cy + s / 2f)
                 canvas.drawRoundRect(rect, r, r, paint)
             }
             OverlayIconKind.CLOSE -> {
                 paint.style = Paint.Style.STROKE
-                paint.strokeWidth = (w * 0.11f).coerceAtLeast(2f)
-                canvas.drawLine(w * 0.24f, h * 0.24f, w * 0.76f, h * 0.76f, paint)
-                canvas.drawLine(w * 0.76f, h * 0.24f, w * 0.24f, h * 0.76f, paint)
+                paint.strokeWidth = (w * 0.095f).coerceAtLeast(2f)
+                canvas.drawLine(w * 0.26f, h * 0.26f, w * 0.74f, h * 0.74f, paint)
+                canvas.drawLine(w * 0.74f, h * 0.26f, w * 0.26f, h * 0.74f, paint)
             }
         }
     }
@@ -1735,6 +1811,8 @@ private class FloatingWaveformView(context: Context) : View(context) {
     private var rightBars: List<Float> = emptyList()
     private var spectrumBars: List<Float> = emptyList()
     private var roundBars: List<Float> = emptyList()
+    private var roundLeftBars: List<Float> = emptyList()
+    private var roundRightBars: List<Float> = emptyList()
     private var visualization: VisualizationSettings = VisualizationSettings()
     private var channelCount: Int = 2
     private var isCaptureActive: Boolean = false
@@ -1760,6 +1838,8 @@ private class FloatingWaveformView(context: Context) : View(context) {
         rightBars: List<Float>,
         spectrumBars: List<Float>,
         roundBars: List<Float>,
+        roundLeftBars: List<Float>,
+        roundRightBars: List<Float>,
         visualization: VisualizationSettings,
         channelCount: Int,
         isCaptureActive: Boolean,
@@ -1770,6 +1850,8 @@ private class FloatingWaveformView(context: Context) : View(context) {
         this.rightBars = rightBars
         this.spectrumBars = spectrumBars
         this.roundBars = roundBars
+        this.roundLeftBars = roundLeftBars
+        this.roundRightBars = roundRightBars
         this.visualization = visualization
         this.channelCount = channelCount
         this.isCaptureActive = isCaptureActive
@@ -1783,16 +1865,20 @@ private class FloatingWaveformView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
+        val isRoundBarsMode = visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM ||
+            visualization.mode == VisualizationMode.STEREO_WAVEFORM
         val primaryColor = if (visualization.useCustomColor) {
             Color.HSVToColor(floatArrayOf(visualization.customHue, visualization.customSaturation.coerceIn(0f, 1f), 0.98f))
-        } else if (visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM) {
+        } else if (isRoundBarsMode) {
             Color.WHITE
         } else {
             Color.parseColor(visualization.colorPreset.primaryArgb)
         }
         val secondaryColor = if (visualization.useCustomColor) {
             Color.HSVToColor(floatArrayOf((visualization.customHue + 28f) % 360f, (visualization.customSaturation * 0.92f).coerceIn(0f, 1f), 0.95f))
-        } else if (visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM) {
+        } else if (visualization.mode == VisualizationMode.STEREO_WAVEFORM) {
+            Color.argb(200, 255, 255, 255)
+        } else if (isRoundBarsMode) {
             Color.WHITE
         } else {
             Color.parseColor(visualization.colorPreset.secondaryArgb)
@@ -1825,17 +1911,20 @@ private class FloatingWaveformView(context: Context) : View(context) {
                 // RoundBars VN preset: clean flat_dots idle state with no center guide line
                 val cy = h / 2f
                 val source = if (roundBars.isNotEmpty()) roundBars else bars
-                val count = if (source.isNotEmpty()) source.size else 36
+                val count = if (source.isNotEmpty()) source.size else visualization.vnBarCount
                 val slotW = w / count.toFloat()
-                val baseW = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2.2f, context.resources.displayMetrics) * thickness
-                val barW = baseW.coerceIn(1.8f, (slotW * 0.78f).coerceAtLeast(1.8f))
+                val baseW = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    (visualization.vnBarWidthPx * 0.72f).coerceIn(1.2f, 5.5f),
+                    context.resources.displayMetrics
+                )
+                val barW = baseW.coerceIn(1.5f, (slotW * 0.82f).coerceAtLeast(1.5f))
                 val maxBarH = h * 0.88f
                 barPaint.shader = null
                 barPaint.color = primaryColor
                 for (i in 0 until count) {
-                    val raw = if (isAudio && i < source.size) source[i] else 0f
-                    val amp = (raw * gain).coerceIn(0f, 1f)
-                    val bh = if (amp <= 0.008f) barW else (amp * maxBarH).coerceAtLeast(barW)
+                    val amp = if (isAudio && i < source.size) source[i].coerceIn(0f, 1f) else 0f
+                    val bh = if (amp <= 0.002f) barW else (amp * maxBarH).coerceAtLeast(barW)
                     val left = i * slotW + (slotW - barW) / 2f
                     rect.set(left, cy - bh / 2f, left + barW, cy + bh / 2f)
                     canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
@@ -1843,38 +1932,35 @@ private class FloatingWaveformView(context: Context) : View(context) {
             }
 
             VisualizationMode.STEREO_WAVEFORM -> {
+                // Unified with RoundBars VN preset: mirrored L/R lanes with flat_dots idle state & no guide lines
                 val isMono = channelCount < 2
                 val topCy = if (isMono) h / 2f else h * 0.27f
                 val botCy = h * 0.73f
                 val laneMaxH = if (isMono) h * 0.86f else h * 0.40f
-                centerLinePaint.color = lineColor
-                centerLinePaint.strokeWidth = 1.6f
-                canvas.drawLine(0f, topCy, w, topCy, centerLinePaint)
-                if (!isMono) canvas.drawLine(0f, botCy, w, botCy, centerLinePaint)
-                if (!isAudio || leftBars.isEmpty()) return
-
-                barPaint.shader = null
-                val count = leftBars.size
+                val srcL = if (roundLeftBars.isNotEmpty()) roundLeftBars else leftBars
+                val srcR = if (roundRightBars.isNotEmpty()) roundRightBars else rightBars
+                val count = if (srcL.isNotEmpty()) srcL.size else visualization.vnBarCount
                 val slotW = w / count.toFloat()
-                val barW = (slotW * 0.62f * thickness).coerceIn(2f, (slotW * 0.92f).coerceAtLeast(2f))
-                val minBarH = 2.5f
+                val baseW = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_DIP,
+                    (visualization.vnBarWidthPx * 0.72f).coerceIn(1.2f, 5.5f),
+                    context.resources.displayMetrics
+                )
+                val barW = baseW.coerceIn(1.5f, (slotW * 0.82f).coerceAtLeast(1.5f))
+                barPaint.shader = null
                 for (i in 0 until count) {
                     val left = i * slotW + (slotW - barW) / 2f
-                    val lAmp = (leftBars[i] * gain).coerceIn(0f, 1f)
-                    if (lAmp > 0.008f) {
-                        val lh = (lAmp * laneMaxH).coerceAtLeast(minBarH)
-                        barPaint.color = primaryColor
-                        rect.set(left, topCy - lh / 2f, left + barW, topCy + lh / 2f)
+                    val lAmp = if (isAudio && i < srcL.size) srcL[i].coerceIn(0f, 1f) else 0f
+                    val lh = if (lAmp <= 0.002f) barW else (lAmp * laneMaxH).coerceAtLeast(barW)
+                    barPaint.color = primaryColor
+                    rect.set(left, topCy - lh / 2f, left + barW, topCy + lh / 2f)
+                    canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
+                    if (!isMono) {
+                        val rAmp = if (isAudio && i < srcR.size) srcR[i].coerceIn(0f, 1f) else 0f
+                        val rh = if (rAmp <= 0.002f) barW else (rAmp * laneMaxH).coerceAtLeast(barW)
+                        barPaint.color = secondaryColor
+                        rect.set(left, botCy - rh / 2f, left + barW, botCy + rh / 2f)
                         canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
-                    }
-                    if (!isMono && i < rightBars.size) {
-                        val rAmp = (rightBars[i] * gain).coerceIn(0f, 1f)
-                        if (rAmp > 0.008f) {
-                            val rh = (rAmp * laneMaxH).coerceAtLeast(minBarH)
-                            barPaint.color = secondaryColor
-                            rect.set(left, botCy - rh / 2f, left + barW, botCy + rh / 2f)
-                            canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
-                        }
                     }
                 }
             }

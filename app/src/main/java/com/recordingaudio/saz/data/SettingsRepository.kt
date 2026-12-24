@@ -26,6 +26,7 @@ import com.recordingaudio.saz.model.VisualizationColorPreset
 import com.recordingaudio.saz.model.VisualizationMode
 import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.model.WaveformScrollDirection
+import com.recordingaudio.saz.update.UpdateChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -86,6 +87,12 @@ class SettingsRepository(context: Context) {
         val VIS_USE_CUSTOM_COLOR = booleanPreferencesKey("vis_use_custom_color")
         val VIS_CUSTOM_HUE = floatPreferencesKey("vis_custom_hue")
         val VIS_CUSTOM_SATURATION = floatPreferencesKey("vis_custom_saturation")
+        val VIS_VN_BAR_COUNT = intPreferencesKey("vis_vn_bar_count")
+        val VIS_VN_SENSITIVITY = floatPreferencesKey("vis_vn_sensitivity")
+        val VIS_VN_BAR_WIDTH_PX = floatPreferencesKey("vis_vn_bar_width_px")
+        val VIS_VN_SCROLL_SPEED = intPreferencesKey("vis_vn_scroll_speed")
+        val VIS_VN_SILENCE_THRESHOLD = floatPreferencesKey("vis_vn_silence_threshold")
+        val VIS_VN_SMOOTHING = floatPreferencesKey("vis_vn_smoothing")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val UPDATE_REPO = stringPreferencesKey("update_repo")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
@@ -137,7 +144,10 @@ class SettingsRepository(context: Context) {
                 waveformPosY = prefs[Keys.WAVEFORM_POS_Y] ?: -1,
                 lowPerformanceVisualizer = prefs[Keys.LOW_PERF_VISUALIZER] ?: false,
                 autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
-                updateRepo = prefs[Keys.UPDATE_REPO]?.takeIf { it.isNotBlank() } ?: "Upsetrarre/Unknown",
+                updateRepo = prefs[Keys.UPDATE_REPO]
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.equals("Upsetrarre/Unknown", ignoreCase = true) }
+                    ?: UpdateChecker.DEFAULT_REPO,
                 lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
                 latestKnownVersion = prefs[Keys.LATEST_KNOWN_VERSION],
                 latestReleaseUrl = prefs[Keys.LATEST_RELEASE_URL],
@@ -164,7 +174,19 @@ class SettingsRepository(context: Context) {
                     backgroundOpacity = (prefs[Keys.VIS_BG_OPACITY] ?: 0.60f).coerceIn(0.10f, 0.95f),
                     useCustomColor = prefs[Keys.VIS_USE_CUSTOM_COLOR] ?: false,
                     customHue = (prefs[Keys.VIS_CUSTOM_HUE] ?: 195f).coerceIn(0f, 360f),
-                    customSaturation = (prefs[Keys.VIS_CUSTOM_SATURATION] ?: 0.0f).coerceIn(0f, 1f)
+                    customSaturation = (prefs[Keys.VIS_CUSTOM_SATURATION] ?: 0.0f).coerceIn(0f, 1f),
+                    vnBarCount = (prefs[Keys.VIS_VN_BAR_COUNT] ?: VisualizationSettings.DEFAULT_VN_BAR_COUNT)
+                        .coerceIn(VisualizationSettings.MIN_VN_BAR_COUNT, VisualizationSettings.MAX_VN_BAR_COUNT),
+                    vnSensitivity = (prefs[Keys.VIS_VN_SENSITIVITY] ?: VisualizationSettings.DEFAULT_VN_SENSITIVITY)
+                        .coerceIn(VisualizationSettings.MIN_VN_SENSITIVITY, VisualizationSettings.MAX_VN_SENSITIVITY),
+                    vnBarWidthPx = (prefs[Keys.VIS_VN_BAR_WIDTH_PX] ?: VisualizationSettings.DEFAULT_VN_BAR_WIDTH_PX)
+                        .coerceIn(VisualizationSettings.MIN_VN_BAR_WIDTH_PX, VisualizationSettings.MAX_VN_BAR_WIDTH_PX),
+                    vnScrollSpeed = (prefs[Keys.VIS_VN_SCROLL_SPEED] ?: VisualizationSettings.DEFAULT_VN_SCROLL_SPEED)
+                        .coerceIn(VisualizationSettings.MIN_VN_SCROLL_SPEED, VisualizationSettings.MAX_VN_SCROLL_SPEED),
+                    vnSilenceThreshold = (prefs[Keys.VIS_VN_SILENCE_THRESHOLD] ?: VisualizationSettings.DEFAULT_VN_SILENCE_THRESHOLD)
+                        .coerceIn(VisualizationSettings.MIN_VN_SILENCE_THRESHOLD, VisualizationSettings.MAX_VN_SILENCE_THRESHOLD),
+                    vnSmoothing = (prefs[Keys.VIS_VN_SMOOTHING] ?: VisualizationSettings.DEFAULT_VN_SMOOTHING)
+                        .coerceIn(VisualizationSettings.MIN_VN_SMOOTHING, VisualizationSettings.MAX_VN_SMOOTHING)
                 )
             )
         }
@@ -315,6 +337,30 @@ class SettingsRepository(context: Context) {
             prefs[Keys.VIS_USE_CUSTOM_COLOR] = vis.useCustomColor
             prefs[Keys.VIS_CUSTOM_HUE] = vis.customHue.coerceIn(0f, 360f)
             prefs[Keys.VIS_CUSTOM_SATURATION] = vis.customSaturation.coerceIn(0f, 1f)
+            prefs[Keys.VIS_VN_BAR_COUNT] = vis.vnBarCount.coerceIn(
+                VisualizationSettings.MIN_VN_BAR_COUNT,
+                VisualizationSettings.MAX_VN_BAR_COUNT
+            )
+            prefs[Keys.VIS_VN_SENSITIVITY] = vis.vnSensitivity.coerceIn(
+                VisualizationSettings.MIN_VN_SENSITIVITY,
+                VisualizationSettings.MAX_VN_SENSITIVITY
+            )
+            prefs[Keys.VIS_VN_BAR_WIDTH_PX] = vis.vnBarWidthPx.coerceIn(
+                VisualizationSettings.MIN_VN_BAR_WIDTH_PX,
+                VisualizationSettings.MAX_VN_BAR_WIDTH_PX
+            )
+            prefs[Keys.VIS_VN_SCROLL_SPEED] = vis.vnScrollSpeed.coerceIn(
+                VisualizationSettings.MIN_VN_SCROLL_SPEED,
+                VisualizationSettings.MAX_VN_SCROLL_SPEED
+            )
+            prefs[Keys.VIS_VN_SILENCE_THRESHOLD] = vis.vnSilenceThreshold.coerceIn(
+                VisualizationSettings.MIN_VN_SILENCE_THRESHOLD,
+                VisualizationSettings.MAX_VN_SILENCE_THRESHOLD
+            )
+            prefs[Keys.VIS_VN_SMOOTHING] = vis.vnSmoothing.coerceIn(
+                VisualizationSettings.MIN_VN_SMOOTHING,
+                VisualizationSettings.MAX_VN_SMOOTHING
+            )
         }
     }
 
@@ -359,7 +405,13 @@ class SettingsRepository(context: Context) {
     }
 
     suspend fun setUpdateRepo(repo: String) {
-        context.pulseCapDataStore.edit { it[Keys.UPDATE_REPO] = repo.trim().ifEmpty { "Upsetrarre/Unknown" } }
+        val cleaned = repo.trim()
+        val normalized = if (cleaned.isEmpty() || cleaned.equals("Upsetrarre/Unknown", ignoreCase = true)) {
+            UpdateChecker.DEFAULT_REPO
+        } else {
+            cleaned
+        }
+        context.pulseCapDataStore.edit { it[Keys.UPDATE_REPO] = normalized }
     }
 
     suspend fun saveUpdateCheckOutcome(checkedAtMs: Long, latestVersion: String?, releaseUrl: String?) {

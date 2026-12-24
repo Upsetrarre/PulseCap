@@ -266,12 +266,37 @@ data class VisualizationSettings(
     val backgroundOpacity: Float = 0.60f,
     val useCustomColor: Boolean = false,
     val customHue: Float = 195f,
-    val customSaturation: Float = 0.0f
+    val customSaturation: Float = 0.0f,
+    // Shared RoundBars VN preset settings (used by both Time-Domain & Stereo Waveform modes)
+    val vnBarCount: Int = DEFAULT_VN_BAR_COUNT,
+    val vnSensitivity: Float = DEFAULT_VN_SENSITIVITY,
+    val vnBarWidthPx: Float = DEFAULT_VN_BAR_WIDTH_PX,
+    val vnScrollSpeed: Int = DEFAULT_VN_SCROLL_SPEED,
+    val vnSilenceThreshold: Float = DEFAULT_VN_SILENCE_THRESHOLD,
+    val vnSmoothing: Float = DEFAULT_VN_SMOOTHING
 ) {
     companion object {
         const val MIN_WINDOW_MS = 200
         const val MAX_WINDOW_MS = 1000
         const val DEFAULT_WINDOW_MS = 600
+        const val DEFAULT_VN_BAR_COUNT = 72
+        const val MIN_VN_BAR_COUNT = 24
+        const val MAX_VN_BAR_COUNT = 120
+        const val DEFAULT_VN_SENSITIVITY = 0.9f
+        const val MIN_VN_SENSITIVITY = 0.2f
+        const val MAX_VN_SENSITIVITY = 2.0f
+        const val DEFAULT_VN_BAR_WIDTH_PX = 3.0f
+        const val MIN_VN_BAR_WIDTH_PX = 1.0f
+        const val MAX_VN_BAR_WIDTH_PX = 8.0f
+        const val DEFAULT_VN_SCROLL_SPEED = 2
+        const val MIN_VN_SCROLL_SPEED = 1
+        const val MAX_VN_SCROLL_SPEED = 8
+        const val DEFAULT_VN_SILENCE_THRESHOLD = 0.015f
+        const val MIN_VN_SILENCE_THRESHOLD = 0.0f
+        const val MAX_VN_SILENCE_THRESHOLD = 0.06f
+        const val DEFAULT_VN_SMOOTHING = 0.6f
+        const val MIN_VN_SMOOTHING = 0.1f
+        const val MAX_VN_SMOOTHING = 0.9f
         val ALLOWED_FFT_SIZES = listOf(256, 512, 1024, 2048, 4096)
 
         fun formatFrequency(freqHz: Int, unit: FrequencyUnit): String {
@@ -371,7 +396,7 @@ data class UserSettings(
     val waveformPosY: Int = -1,
     val lowPerformanceVisualizer: Boolean = false,
     val autoCheckUpdates: Boolean = true,
-    val updateRepo: String = "Upsetrarre/Unknown",
+    val updateRepo: String = "Upsetrarre/PulseCap",
     val lastUpdateCheckMs: Long = 0L,
     val latestKnownVersion: String? = null,
     val latestReleaseUrl: String? = null,
@@ -415,6 +440,8 @@ data class RecordingSnapshot(
     val amplitude: Float = 0f,
     val waveformBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
     val roundWaveformBars: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
+    val roundLeftBars: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
+    val roundRightBars: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
     val waveformLeftBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
     val waveformRightBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
     val spectrumBars: List<Float> = List(SPECTRUM_BAR_COUNT) { 0f },

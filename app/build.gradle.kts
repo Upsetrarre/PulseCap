@@ -16,8 +16,8 @@ android {
     applicationId = "com.recordingaudio.saz"
     minSdk = 24
     targetSdk = 37
-    versionCode = 23
-    versionName = "0.2.7"
+    versionCode = 24
+    versionName = "0.2.8"
 
     ndk {
       abiFilters.add("arm64-v8a")

@@ -1,8 +1,8 @@
 package com.recordingaudio.saz.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -38,11 +38,13 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,6 +68,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.recordingaudio.saz.R
 import com.recordingaudio.saz.ui.AppScreen
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -149,7 +153,6 @@ fun FloatingGlassBottomDock(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .liquidGlassRim()
                     .padding(5.dp)
             ) {
                 val tabCount = DockTabs.size
@@ -160,22 +163,29 @@ fun FloatingGlassBottomDock(
                 var isDragging by remember { mutableStateOf(false) }
                 var dragOffsetPx by remember { mutableFloatStateOf(0f) }
                 var hoveredIndex by remember { mutableIntStateOf(selectedIndex) }
+                val pillOffsetPx = remember { Animatable(0f) }
+                var hasInitializedOffset by remember { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
+                val pillSpringSpec = remember {
+                    spring<Float>(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                }
 
-                val animatedOffsetDp by animateDpAsState(
-                    targetValue = slotWidth * selectedIndex,
-                    animationSpec = if (reducedMotion) {
-                        snap()
-                    } else {
-                        spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    },
-                    label = "dock_active_pill_offset"
-                )
+                LaunchedEffect(selectedIndex, slotWidthPx, reducedMotion) {
+                    val targetPx = (slotWidthPx * selectedIndex).coerceIn(0f, maxOffsetPx)
+                    if (!hasInitializedOffset || reducedMotion) {
+                        pillOffsetPx.snapTo(targetPx)
+                        hasInitializedOffset = true
+                    } else if (!isDragging) {
+                        pillOffsetPx.animateTo(targetPx, animationSpec = pillSpringSpec)
+                    }
+                }
+
                 val pillScale by animateFloatAsState(
                     targetValue = if (isDragging && !reducedMotion) 1.06f else 1.0f,
-                    animationSpec = if (reducedMotion) snap() else spring(0.55f, Spring.StiffnessMedium),
+                    animationSpec = if (reducedMotion) snap() else spring(0.6f, Spring.StiffnessMedium),
                     label = "dock_pill_drag_scale"
                 )
                 val activeDisplayIndex = if (isDragging) hoveredIndex else selectedIndex
@@ -187,7 +197,7 @@ fun FloatingGlassBottomDock(
                             val xPx = if (isDragging) {
                                 dragOffsetPx.coerceIn(0f, maxOffsetPx)
                             } else {
-                                animatedOffsetDp.toPx()
+                                pillOffsetPx.value.coerceIn(0f, maxOffsetPx)
                             }
                             IntOffset(xPx.roundToInt(), 0)
                         }
@@ -199,22 +209,15 @@ fun FloatingGlassBottomDock(
                         }
                         .clip(CircleShape)
                         .background(
-                            Brush.verticalGradient(
-                                0f to GlassDefaults.ActivePillFill.copy(alpha = if (isDragging) 0.34f else 0.24f),
-                                1f to GlassDefaults.ActivePillFill.copy(alpha = if (isDragging) 0.20f else 0.14f)
-                            ),
+                            GlassDefaults.ActivePillFill.copy(alpha = if (isDragging) 0.24f else 0.16f),
                             CircleShape
                         )
                         .border(
                             BorderStroke(
-                                if (isDragging) 1.2.dp else 0.8.dp,
-                                GlassDefaults.ActivePillRim.copy(alpha = if (isDragging) 0.55f else 0.30f)
+                                if (isDragging) 1.dp else 0.75.dp,
+                                GlassDefaults.ActivePillRim.copy(alpha = if (isDragging) 0.34f else 0.18f)
                             ),
                             CircleShape
-                        )
-                        .liquidGlassRim(
-                            topColor = Color(0x52FFFFFF),
-                            bottomColor = Color(0x18FFFFFF)
                         )
                 )
 
@@ -226,6 +229,7 @@ fun FloatingGlassBottomDock(
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val startX = down.position.x
                                 var movedPastSlop = false
+                                var releasedHandled = false
                                 var lastSlot = latestSelectedIndex
                                 val slop = viewConfiguration.touchSlop
 
@@ -234,10 +238,21 @@ fun FloatingGlassBottomDock(
                                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                     if (!change.pressed) {
                                         if (movedPastSlop) {
+                                            releasedHandled = true
+                                            val releasePx = dragOffsetPx.coerceIn(0f, maxOffsetPx)
                                             val target = hoveredIndex.coerceIn(0, tabCount - 1)
-                                            isDragging = false
+                                            val targetPx = (slotWidthPx * target).coerceIn(0f, maxOffsetPx)
                                             if (target != latestSelectedIndex) {
                                                 latestOnNavigate(DockTabs[target].screen)
+                                            }
+                                            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                pillOffsetPx.snapTo(releasePx)
+                                                isDragging = false
+                                                if (reducedMotion) {
+                                                    pillOffsetPx.snapTo(targetPx)
+                                                } else {
+                                                    pillOffsetPx.animateTo(targetPx, animationSpec = pillSpringSpec)
+                                                }
                                             }
                                             change.consume()
                                         }
@@ -246,6 +261,7 @@ fun FloatingGlassBottomDock(
                                     val dx = change.position.x - startX
                                     if (!movedPastSlop && abs(dx) > slop * 0.6f) {
                                         movedPastSlop = true
+                                        dragOffsetPx = (change.position.x - slotWidthPx / 2f).coerceIn(0f, maxOffsetPx)
                                         isDragging = true
                                         lastSlot = ((change.position.x / slotWidthPx).toInt()).coerceIn(0, tabCount - 1)
                                         hoveredIndex = lastSlot
@@ -262,7 +278,19 @@ fun FloatingGlassBottomDock(
                                         }
                                     }
                                 }
-                                isDragging = false
+                                if (isDragging && !releasedHandled) {
+                                    val releasePx = dragOffsetPx.coerceIn(0f, maxOffsetPx)
+                                    val targetPx = (slotWidthPx * latestSelectedIndex).coerceIn(0f, maxOffsetPx)
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                        pillOffsetPx.snapTo(releasePx)
+                                        isDragging = false
+                                        if (reducedMotion) {
+                                            pillOffsetPx.snapTo(targetPx)
+                                        } else {
+                                            pillOffsetPx.animateTo(targetPx, animationSpec = pillSpringSpec)
+                                        }
+                                    }
+                                }
                             }
                         },
                     verticalAlignment = Alignment.CenterVertically

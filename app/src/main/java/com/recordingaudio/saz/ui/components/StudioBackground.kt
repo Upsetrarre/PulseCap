@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,7 +29,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -43,6 +47,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.recordingaudio.saz.model.BackgroundTemplate
+import com.recordingaudio.saz.model.BoxStyleTemplate
 import com.recordingaudio.saz.model.UserSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -113,10 +118,13 @@ fun StudioBackground(
         onCustomBackgroundReady?.invoke(true)
     }
 
-    val motionOffset = rememberInertiaJellyOffset(
+    val (motionOffsetX, motionOffsetY) = rememberInertiaJellyOffset(
         enabled = useCustom && !reducedMotion,
         maxShiftDp = INERTIA_MAX_SHIFT_DP
     )
+    val shouldRecordBg = backgroundLayer != null &&
+        settings.boxStyleTemplate != BoxStyleTemplate.STATIC &&
+        !settings.lowPerformanceVisualizer
 
     Box(
         modifier = modifier
@@ -128,7 +136,7 @@ fun StudioBackground(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (backgroundLayer != null) {
+                    if (shouldRecordBg && backgroundLayer != null) {
                         Modifier.drawWithContent {
                             backgroundLayer.record {
                                 this@drawWithContent.drawContent()
@@ -140,10 +148,63 @@ fun StudioBackground(
                     }
                 )
         ) {
+            val useAmbientDarkGlow = !useCustom &&
+                (settings.backgroundTemplate == BackgroundTemplate.DARK ||
+                    settings.backgroundTemplate == BackgroundTemplate.CLEAN)
+            val baseBgColor = MaterialTheme.colorScheme.background
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
+                    .background(baseBgColor)
+                    .then(
+                        if (useAmbientDarkGlow) {
+                            val isClean = settings.backgroundTemplate == BackgroundTemplate.CLEAN
+                            Modifier.drawWithCache {
+                                // Smooth vertical matte charcoal gradient (lighter dark-grey at top, deep matte below)
+                                val topTone = if (isClean) Color(0xFF3A3C42) else Color(0xFF333336)
+                                val midTone = if (isClean) Color(0xFF282B33) else Color(0xFF222224)
+                                val bottomTone = if (isClean) Color(0xFF1F222A) else Color(0xFF18181A)
+                                val baseGrad = Brush.verticalGradient(
+                                    0.0f to topTone,
+                                    0.42f to midTone,
+                                    1.0f to bottomTone
+                                )
+                                val maxDim = max(size.width, size.height).coerceAtLeast(1f)
+                                // Primary upper-right neutral dark-grey atmospheric glow (behind the boxes)
+                                val primaryGlow = Brush.radialGradient(
+                                    0.0f to Color(0x88646468),
+                                    0.38f to Color(0x4A48484C),
+                                    0.75f to Color(0x142A2A2D),
+                                    1.0f to Color.Transparent,
+                                    center = Offset(size.width * 0.90f, size.height * 0.14f),
+                                    radius = maxDim * 0.72f
+                                )
+                                // Soft secondary upper-left diffusion so top area has gentle ambient depth
+                                val secondaryGlow = Brush.radialGradient(
+                                    0.0f to Color(0x40525256),
+                                    0.55f to Color(0x18343438),
+                                    1.0f to Color.Transparent,
+                                    center = Offset(size.width * 0.16f, size.height * 0.08f),
+                                    radius = maxDim * 0.56f
+                                )
+                                // Subtle lower-right cool slate fade mirroring natural screen ambience
+                                val lowerGlow = Brush.radialGradient(
+                                    0.0f to Color(0x2E4A4A4E),
+                                    0.65f to Color.Transparent,
+                                    center = Offset(size.width * 0.95f, size.height * 0.72f),
+                                    radius = maxDim * 0.52f
+                                )
+                                onDrawBehind {
+                                    drawRect(brush = baseGrad)
+                                    drawRect(brush = primaryGlow)
+                                    drawRect(brush = secondaryGlow)
+                                    drawRect(brush = lowerGlow)
+                                }
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
             )
             val bmp = displayBitmap
             if (useCustom && bmp != null) {
@@ -152,20 +213,27 @@ fun StudioBackground(
                 } else {
                     0.dp
                 }
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                // Apply blur on the static Image once, then translate/scale via outer GPU layer
+                // so shake bounce never re-blurs the bitmap or triggers recomposition.
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
                             scaleX = INERTIA_OVERSCAN_SCALE
                             scaleY = INERTIA_OVERSCAN_SCALE
-                            translationX = motionOffset.first
-                            translationY = motionOffset.second
+                            translationX = motionOffsetX.value
+                            translationY = motionOffsetY.value
                         }
-                        .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
-                )
+                ) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (blurRadius > 0.dp) Modifier.blur(blurRadius) else Modifier)
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -182,7 +250,7 @@ fun StudioBackground(
 private fun rememberInertiaJellyOffset(
     enabled: Boolean,
     maxShiftDp: Float
-): Pair<Float, Float> {
+): Pair<State<Float>, State<Float>> {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val view = LocalView.current
@@ -263,8 +331,8 @@ private fun rememberInertiaJellyOffset(
                 val magX = abs(linX)
                 val magY = abs(linY)
                 if (magX < INERTIA_DEADZONE && magY < INERTIA_DEADZONE) {
-                    targetOffsetX = 0f
-                    targetOffsetY = 0f
+                    if (targetOffsetX != 0f) targetOffsetX = 0f
+                    if (targetOffsetY != 0f) targetOffsetY = 0f
                     return
                 }
 
@@ -275,9 +343,11 @@ private fun rememberInertiaJellyOffset(
                     sensitivityPx = sensitivityPxPerMs2,
                     maxPx = maxShiftPx
                 )
-                targetOffsetX = dx
-                targetOffsetY = dy
-                lastImpulseAtMs = System.currentTimeMillis()
+                if (abs(dx - targetOffsetX) >= 0.5f || abs(dy - targetOffsetY) >= 0.5f) {
+                    targetOffsetX = dx
+                    targetOffsetY = dy
+                    lastImpulseAtMs = System.currentTimeMillis()
+                }
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -323,8 +393,8 @@ private fun rememberInertiaJellyOffset(
         }
     }
 
-    // Playful bouncy jelly spring back to center (0f, 0f)
-    val smoothX by animateFloatAsState(
+    // Playful bouncy jelly spring back to center (0f, 0f) — returned as State<Float> so only GPU layer reads it
+    val smoothX = animateFloatAsState(
         targetValue = if (enabled) targetOffsetX else 0f,
         animationSpec = spring(
             dampingRatio = INERTIA_SPRING_DAMPING,
@@ -332,7 +402,7 @@ private fun rememberInertiaJellyOffset(
         ),
         label = "inertia_jelly_x"
     )
-    val smoothY by animateFloatAsState(
+    val smoothY = animateFloatAsState(
         targetValue = if (enabled) targetOffsetY else 0f,
         animationSpec = spring(
             dampingRatio = INERTIA_SPRING_DAMPING,

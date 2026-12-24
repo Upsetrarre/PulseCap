@@ -85,20 +85,20 @@ import kotlinx.coroutines.launch
  * Consistent across Home, Saved Audio, Settings, secondary screens, and dialogs.
  */
 object GlassDefaults {
-    val SmokedFill = Color(0x730F141E)           // ~45% dark smoked glass over real-time blur
-    val SmokedFillFallback = Color(0xA80F141E)   // Higher opacity fallback (API < 31 / low-perf)
-    val SmokedFillSubtle = Color(0x52121826)     // Inner nested chip/row fill
-    val SmokedFillActive = Color(0x8C182438)     // Selected/active glass panel
-    val DockFill = Color(0x8A101520)             // ~54% deep liquid-glass capsule fill
-    val DockFillFallback = Color(0xD1101520)     // Opaque fallback for low-perf / API < 31
-    val DialogFill = Color(0xC20F141E)           // Slightly denser smoked-glass for popups/dialogs
+    val SmokedFill = Color(0x661C1D20)           // Clean neutral ~40% smoked charcoal glass
+    val SmokedFillFallback = Color(0xAD1C1D20)   // Higher opacity fallback (API < 31 / low-perf)
+    val SmokedFillSubtle = Color(0x401E1F23)     // Inner nested chip/row fill
+    val SmokedFillActive = Color(0x80282A2F)     // Selected/active neutral glass panel
+    val DockFill = Color(0x7A1A1B1E)             // Soft translucent matte capsule fill
+    val DockFillFallback = Color(0xCC1A1B1E)     // Opaque fallback for low-perf / API < 31
+    val DialogFill = Color(0xE01A1B1E)           // Dense neutral smoked popup/dialog fill
 
-    val Border = Color(0x2EFFFFFF)               // Subtle 1dp white glass rim
-    val DockBorder = Color(0x38FFFFFF)           // Slightly brighter capsule rim (~22% white)
-    val TopInnerHighlight = Color(0x38FFFFFF)    // Glossy inner top reflection
-    val BottomInnerRim = Color(0x16FFFFFF)       // Soft inner bottom glass reflection
-    val ActivePillFill = Color(0x2BFFFFFF)       // Liquid glass active tab pill
-    val ActivePillRim = Color(0x47FFFFFF)        // Inner top rim on active pill
+    val Border = Color(0x12FFFFFF)               // Whisper-subtle neutral rim (no white glow)
+    val DockBorder = Color(0x1FFFFFFF)           // Soft capsule rim
+    val TopInnerHighlight = Color(0x14FFFFFF)    // Subtle inner rim fallback (no harsh white stripe)
+    val BottomInnerRim = Color(0x06FFFFFF)       // Ultra-soft bottom edge
+    val ActivePillFill = Color(0x26FFFFFF)       // Soft translucent active tab pill
+    val ActivePillRim = Color(0x26FFFFFF)        // Subtle active pill outline
 
     val CardBlurRadius: Dp = 12.dp
     val DockBlurRadius: Dp = 16.dp
@@ -169,7 +169,7 @@ fun GlassContainer(
     shadowElevation: Dp = 10.dp,
     includeContentLayerInBlur: Boolean = false,
     enableRealTimeBlur: Boolean = true,
-    showGlossHighlights: Boolean = true,
+    showGlossHighlights: Boolean = false,
     contentColor: Color = OnDarkPrimary,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -197,22 +197,22 @@ fun GlassContainer(
             }
         )
         isGlass -> Color(0xFFFFFFFF)
-        isStatic -> Color(0xFF161B26)
-        else -> Color(0xFF0F141E)
+        isStatic -> Color(0xFF1D1E22)
+        else -> Color(0xFF18191C)
     }
 
     val resolvedFill = fillColor ?: when {
         isStatic -> baseTint.copy(alpha = 1.0f)
         isGlass && supportsGpuBlur -> baseTint.copy(
-            alpha = if (boxStyle.useCustomBoxColor) 0.24f else 0.15f
+            alpha = if (boxStyle.useCustomBoxColor) 0.22f else 0.13f
         )
         isGlass -> baseTint.copy(
-            alpha = (if (boxStyle.useCustomBoxColor) 0.34f else 0.22f)
+            alpha = (if (boxStyle.useCustomBoxColor) 0.30f else 0.19f)
         )
         supportsGpuBlur -> {
-            // Keep smoked cards slightly clearer when blur is dialed down near 1%
+            // Neutral translucent smoked fill (matches clean flat dark glass over ambient background glow)
             val norm = (resolvedBlurRadius.value / 24f).coerceIn(0f, 1f)
-            baseTint.copy(alpha = 0.28f + norm * 0.28f)
+            baseTint.copy(alpha = 0.26f + norm * 0.22f)
         }
         else -> {
             // Fallback on Android 11- / low-perf mode maps slider directly to smoked-glass opacity
@@ -221,7 +221,7 @@ fun GlassContainer(
     }
 
     val resolvedBorderColor = if (borderColor == GlassDefaults.Border && isGlass) {
-        Color(0x47FFFFFF)
+        Color(0x26FFFFFF)
     } else {
         borderColor
     }
@@ -255,16 +255,22 @@ fun GlassContainer(
     ) {
         // Real-time GPU backdrop blur layer (Android 12+ / API 31+)
         if (shouldDrawBlurEffect) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val cachedBlurEffect = remember(resolvedBlurRadius, density) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val r = with(density) { resolvedBlurRadius.toPx().coerceAtLeast(1f) }
+                    RenderEffect
+                        .createBlurEffect(r, r, Shader.TileMode.CLAMP)
+                        .asComposeRenderEffect()
+                } else {
+                    null
+                }
+            }
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .graphicsLayer {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            val r = resolvedBlurRadius.toPx().coerceAtLeast(1f)
-                            renderEffect = RenderEffect
-                                .createBlurEffect(r, r, Shader.TileMode.CLAMP)
-                                .asComposeRenderEffect()
-                        }
+                        renderEffect = cachedBlurEffect
                     }
                     .drawBehind {
                         val dx = backdrop.rootOrigin.x - selfOrigin.x
@@ -285,21 +291,20 @@ fun GlassContainer(
             )
         }
 
-        // Smoked-glass tint + glossy inner top/bottom rim + 1dp subtle white border
+        // Clean smoked/frosted fill + subtle uniform rim (no white glossy top highlight on dark boxes)
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .background(resolvedFill, shape)
                 .then(
-                    if (showGlossHighlights) {
+                    if (showGlossHighlights && isGlass) {
                         Modifier.drawWithContent {
                             drawContent()
                             drawRect(
                                 brush = Brush.verticalGradient(
-                                    0.0f to Color(0x1EFFFFFF),
-                                    0.28f to Color.Transparent,
-                                    0.82f to Color.Transparent,
-                                    1.0f to Color(0x0DFFFFFF)
+                                    0.0f to Color(0x10FFFFFF),
+                                    0.25f to Color.Transparent,
+                                    1.0f to Color.Transparent
                                 )
                             )
                         }
