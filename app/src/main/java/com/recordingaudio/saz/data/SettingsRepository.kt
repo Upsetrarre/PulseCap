@@ -87,6 +87,7 @@ class SettingsRepository(context: Context) {
         val BOX_VALUE = floatPreferencesKey("box_value")
         val AUDIO_SOURCE_MODE = stringPreferencesKey("audio_source_mode")
         val VIS_USE_CUSTOM_COLOR = booleanPreferencesKey("vis_use_custom_color")
+        val VIS_FULL_COLOR_MODE = booleanPreferencesKey("vis_full_color_mode")
         val VIS_CUSTOM_HUE = floatPreferencesKey("vis_custom_hue")
         val VIS_CUSTOM_SATURATION = floatPreferencesKey("vis_custom_saturation")
         val VIS_CUSTOM_VALUE = floatPreferencesKey("vis_custom_value")
@@ -178,6 +179,7 @@ class SettingsRepository(context: Context) {
                     colorPreset = enumOrDefault(prefs[Keys.VIS_COLOR], VisualizationColorPreset.CYAN_TEAL),
                     backgroundOpacity = (prefs[Keys.VIS_BG_OPACITY] ?: 0.60f).coerceIn(0.10f, 0.95f),
                     useCustomColor = prefs[Keys.VIS_USE_CUSTOM_COLOR] ?: false,
+                    fullColorMode = prefs[Keys.VIS_FULL_COLOR_MODE] ?: false,
                     customHue = (prefs[Keys.VIS_CUSTOM_HUE] ?: 195f).coerceIn(0f, 360f),
                     customSaturation = (prefs[Keys.VIS_CUSTOM_SATURATION] ?: 0.0f).coerceIn(0f, 1f),
                     customValue = (prefs[Keys.VIS_CUSTOM_VALUE] ?: 0.98f).coerceIn(0f, 1f),
@@ -341,6 +343,7 @@ class SettingsRepository(context: Context) {
             prefs[Keys.VIS_COLOR] = vis.colorPreset.name
             prefs[Keys.VIS_BG_OPACITY] = vis.backgroundOpacity.coerceIn(0.10f, 0.95f)
             prefs[Keys.VIS_USE_CUSTOM_COLOR] = vis.useCustomColor
+            prefs[Keys.VIS_FULL_COLOR_MODE] = vis.fullColorMode
             prefs[Keys.VIS_CUSTOM_HUE] = vis.customHue.coerceIn(0f, 360f)
             prefs[Keys.VIS_CUSTOM_SATURATION] = vis.customSaturation.coerceIn(0f, 1f)
             prefs[Keys.VIS_CUSTOM_VALUE] = vis.customValue.coerceIn(0f, 1f)

@@ -9,9 +9,6 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.view.Surface
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -27,6 +24,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
@@ -51,6 +50,7 @@ import com.recordingaudio.saz.model.BoxStyleTemplate
 import com.recordingaudio.saz.model.UserSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
@@ -58,16 +58,13 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * GPU-accelerated studio background with inertia + jelly-bounce shake physics.
+ * GPU-accelerated studio background with calm tilt-background-v2.js parallax smoothing.
  *
- * Physics behavior:
+ * Physics behavior (matches tilt-background-v2.js):
  * - Active ONLY when the user selects an imported custom image (BackgroundTemplate.CUSTOM)
- * - Does NOT follow static phone tilt/gravity
  * - Uses Sensor.TYPE_LINEAR_ACCELERATION (or high-pass filtered TYPE_ACCELEROMETER fallback)
- * - Moves OPPOSITE to shake direction (inertia: shake left -> image shifts right)
- * - Clamped to ±24dp with 1.12f overscan scale so edges never clip during bounce
- * - Drives translationX/Y via animateFloatAsState(spring(dampingRatio = 0.45f, StiffnessLow))
- *   for a playful jelly bounce that settles back to center (0f, 0f) when still
+ * - Sensitivity = 3.5, deadzone = 0.08, maxOffsetPx = 42, exponential smoothing lerp = 0.30/frame
+ * - Dynamic overscan scale guarantees >= 42px margin on every edge so borders never clip
  * - Respects app & system reduced-motion settings
  */
 @Composable
@@ -118,9 +115,9 @@ fun StudioBackground(
         onCustomBackgroundReady?.invoke(true)
     }
 
-    val (motionOffsetX, motionOffsetY) = rememberInertiaJellyOffset(
+    val (motionOffsetX, motionOffsetY) = rememberTiltParallaxOffset(
         enabled = useCustom && !reducedMotion,
-        maxShiftDp = INERTIA_MAX_SHIFT_DP
+        maxOffsetPx = TILT_MAX_OFFSET_PX
     )
     val shouldRecordBg = backgroundLayer != null &&
         settings.boxStyleTemplate != BoxStyleTemplate.STATIC &&
@@ -223,13 +220,23 @@ fun StudioBackground(
                     0.dp
                 }
                 // Apply blur on the static Image once, then translate/scale via outer GPU layer
-                // so shake bounce never re-blurs the bitmap or triggers recomposition.
+                // so parallax motion never re-blurs the bitmap or triggers recomposition.
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            scaleX = INERTIA_OVERSCAN_SCALE
-                            scaleY = INERTIA_OVERSCAN_SCALE
+                            val safeScaleX = if (size.width > 0f) {
+                                ((size.width + TILT_MAX_OFFSET_PX * 2f) / size.width).coerceAtLeast(1.06f)
+                            } else {
+                                INERTIA_OVERSCAN_SCALE
+                            }
+                            val safeScaleY = if (size.height > 0f) {
+                                ((size.height + TILT_MAX_OFFSET_PX * 2f) / size.height).coerceAtLeast(1.06f)
+                            } else {
+                                INERTIA_OVERSCAN_SCALE
+                            }
+                            scaleX = safeScaleX
+                            scaleY = safeScaleY
                             translationX = motionOffsetX.value
                             translationY = motionOffsetY.value
                         }
@@ -256,37 +263,60 @@ fun StudioBackground(
 }
 
 @Composable
-private fun rememberInertiaJellyOffset(
+private fun rememberTiltParallaxOffset(
     enabled: Boolean,
-    maxShiftDp: Float
+    maxOffsetPx: Float
 ): Pair<State<Float>, State<Float>> {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val view = LocalView.current
-    val density = LocalDensity.current
-    val maxShiftPx = remember(density, maxShiftDp) { with(density) { maxShiftDp.dp.toPx() } }
-    val sensitivityPxPerMs2 = remember(density) {
-        with(density) { INERTIA_SENSITIVITY.dp.toPx() }
-    }
 
-    var targetOffsetX by remember { mutableFloatStateOf(0f) }
-    var targetOffsetY by remember { mutableFloatStateOf(0f) }
+    val targetOffsetX = remember { mutableFloatStateOf(0f) }
+    val targetOffsetY = remember { mutableFloatStateOf(0f) }
+    val smoothOffsetX = remember { mutableFloatStateOf(0f) }
+    val smoothOffsetY = remember { mutableFloatStateOf(0f) }
     var lastImpulseAtMs by remember { mutableStateOf(0L) }
 
-    // Return target smoothly to exact center (0f, 0f) when no shake impulse occurs for a moment
+    // Return target cleanly to center (0f, 0f) if sensor stream pauses after a gesture
     LaunchedEffect(enabled, lastImpulseAtMs) {
         if (!enabled) return@LaunchedEffect
-        delay(120L)
-        if (System.currentTimeMillis() - lastImpulseAtMs >= 110L) {
-            targetOffsetX = 0f
-            targetOffsetY = 0f
+        delay(180L)
+        if (System.currentTimeMillis() - lastImpulseAtMs >= 160L) {
+            targetOffsetX.floatValue = 0f
+            targetOffsetY.floatValue = 0f
         }
     }
 
-    DisposableEffect(enabled, context, lifecycleOwner, maxShiftPx, sensitivityPxPerMs2) {
+    // Smooth calm exponential lerp matching tilt-background-v2.js (smoothing = 0.30, NO bounce)
+    LaunchedEffect(enabled) {
         if (!enabled) {
-            targetOffsetX = 0f
-            targetOffsetY = 0f
+            targetOffsetX.floatValue = 0f
+            targetOffsetY.floatValue = 0f
+            smoothOffsetX.floatValue = 0f
+            smoothOffsetY.floatValue = 0f
+            return@LaunchedEffect
+        }
+        snapshotFlow { targetOffsetX.floatValue to targetOffsetY.floatValue }
+            .collectLatest { (tx, ty) ->
+                while (abs(smoothOffsetX.floatValue - tx) >= TILT_SETTLE_EPSILON_PX ||
+                    abs(smoothOffsetY.floatValue - ty) >= TILT_SETTLE_EPSILON_PX
+                ) {
+                    withFrameNanos {
+                        val nextX = smoothOffsetX.floatValue + (tx - smoothOffsetX.floatValue) * TILT_SMOOTHING
+                        val nextY = smoothOffsetY.floatValue + (ty - smoothOffsetY.floatValue) * TILT_SMOOTHING
+                        smoothOffsetX.floatValue = if (abs(tx - nextX) < TILT_SETTLE_EPSILON_PX) tx else nextX
+                        smoothOffsetY.floatValue = if (abs(ty - nextY) < TILT_SETTLE_EPSILON_PX) ty else nextY
+                    }
+                }
+                smoothOffsetX.floatValue = tx
+                smoothOffsetY.floatValue = ty
+            }
+    }
+
+    DisposableEffect(enabled, context, lifecycleOwner, maxOffsetPx) {
+        if (!enabled) {
+            targetOffsetX.floatValue = 0f
+            targetOffsetY.floatValue = 0f
             return@DisposableEffect onDispose {}
         }
 
@@ -296,8 +326,8 @@ private fun rememberInertiaJellyOffset(
         val activeSensor = linearAccel ?: rawAccel
 
         if (sensorManager == null || activeSensor == null) {
-            targetOffsetX = 0f
-            targetOffsetY = 0f
+            targetOffsetX.floatValue = 0f
+            targetOffsetY.floatValue = 0f
             return@DisposableEffect onDispose {}
         }
 
@@ -326,7 +356,6 @@ private fun rememberInertiaJellyOffset(
                             hasGravitySeed = true
                             return
                         }
-                        // High-pass filter strips static gravity/tilt so only sudden hand shakes pass through
                         val alpha = 0.85f
                         gravityX = alpha * gravityX + (1f - alpha) * ax
                         gravityY = alpha * gravityY + (1f - alpha) * ay
@@ -336,25 +365,24 @@ private fun rememberInertiaJellyOffset(
                     else -> return
                 }
 
-                // Dead-zone suppresses resting sensor noise so background stays still on a table
                 val magX = abs(linX)
                 val magY = abs(linY)
-                if (magX < INERTIA_DEADZONE && magY < INERTIA_DEADZONE) {
-                    if (targetOffsetX != 0f) targetOffsetX = 0f
-                    if (targetOffsetY != 0f) targetOffsetY = 0f
+                if (magX < TILT_DEADZONE && magY < TILT_DEADZONE) {
+                    if (targetOffsetX.floatValue != 0f) targetOffsetX.floatValue = 0f
+                    if (targetOffsetY.floatValue != 0f) targetOffsetY.floatValue = 0f
                     return
                 }
 
-                val (dx, dy) = computeInertiaOffset(
-                    linearX = if (magX >= INERTIA_DEADZONE) linX else 0f,
-                    linearY = if (magY >= INERTIA_DEADZONE) linY else 0f,
+                val (dx, dy) = computeTiltOffset(
+                    linearX = if (magX >= TILT_DEADZONE) linX else 0f,
+                    linearY = if (magY >= TILT_DEADZONE) linY else 0f,
                     rotation = rotation,
-                    sensitivityPx = sensitivityPxPerMs2,
-                    maxPx = maxShiftPx
+                    sensitivity = TILT_SENSITIVITY,
+                    maxPx = maxOffsetPx
                 )
-                if (abs(dx - targetOffsetX) >= 0.5f || abs(dy - targetOffsetY) >= 0.5f) {
-                    targetOffsetX = dx
-                    targetOffsetY = dy
+                if (abs(dx - targetOffsetX.floatValue) >= 0.2f || abs(dy - targetOffsetY.floatValue) >= 0.2f) {
+                    targetOffsetX.floatValue = dx
+                    targetOffsetY.floatValue = dy
                     lastImpulseAtMs = System.currentTimeMillis()
                 }
             }
@@ -379,8 +407,8 @@ private fun rememberInertiaJellyOffset(
             if (registered) {
                 sensorManager.unregisterListener(listener)
                 registered = false
-                targetOffsetX = 0f
-                targetOffsetY = 0f
+                targetOffsetX.floatValue = 0f
+                targetOffsetY.floatValue = 0f
             }
         }
 
@@ -402,45 +430,27 @@ private fun rememberInertiaJellyOffset(
         }
     }
 
-    // Playful bouncy jelly spring back to center (0f, 0f) — returned as State<Float> so only GPU layer reads it
-    val smoothX = animateFloatAsState(
-        targetValue = if (enabled) targetOffsetX else 0f,
-        animationSpec = spring(
-            dampingRatio = INERTIA_SPRING_DAMPING,
-            stiffness = Spring.StiffnessLow
-        ),
-        label = "inertia_jelly_x"
-    )
-    val smoothY = animateFloatAsState(
-        targetValue = if (enabled) targetOffsetY else 0f,
-        animationSpec = spring(
-            dampingRatio = INERTIA_SPRING_DAMPING,
-            stiffness = Spring.StiffnessLow
-        ),
-        label = "inertia_jelly_y"
-    )
-
-    return smoothX to smoothY
+    return smoothOffsetX to smoothOffsetY
 }
 
 /**
- * Pure helper mapping physical linear acceleration into opposite-direction inertia offsets.
- * Shake phone left (+ax) -> background shifts right (-dx), then springs back to center.
+ * Pure helper matching tilt-background-v2.js exact offset formula:
+ * dx = clamp(-rx / sensitivity, -1, 1) * maxPx
+ * dy = clamp(ry / sensitivity, -1, 1) * maxPx
  */
-fun computeInertiaOffset(
+fun computeTiltOffset(
     linearX: Float,
     linearY: Float,
     rotation: Int,
-    sensitivityPx: Float,
-    maxPx: Float
+    sensitivity: Float = TILT_SENSITIVITY,
+    maxPx: Float = TILT_MAX_OFFSET_PX
 ): Pair<Float, Float> {
+    val safeSens = sensitivity.coerceAtLeast(0.1f)
+    val safeMax = maxPx.coerceAtLeast(0f)
     val (rx, ry) = remapMotionAxes(linearX, linearY, rotation)
-    // Opposite direction for genuine physical inertia (Y axis inverted relative to screen coordinates)
-    return clampParallaxOffset(
-        dx = -rx * sensitivityPx,
-        dy = ry * sensitivityPx,
-        maxPx = maxPx
-    )
+    val nx = (-rx / safeSens).coerceIn(-1f, 1f)
+    val ny = (ry / safeSens).coerceIn(-1f, 1f)
+    return (nx * safeMax) to (ny * safeMax)
 }
 
 /**
@@ -476,10 +486,11 @@ fun clampParallaxOffset(dx: Float, dy: Float, maxPx: Float): Pair<Float, Float> 
 }
 
 const val INERTIA_OVERSCAN_SCALE = 1.12f
-const val INERTIA_MAX_SHIFT_DP = 24f
-const val INERTIA_SENSITIVITY = 4.2f
-const val INERTIA_SPRING_DAMPING = 0.45f
-private const val INERTIA_DEADZONE = 0.28f
+const val TILT_MAX_OFFSET_PX = 42f
+const val TILT_SMOOTHING = 0.30f
+const val TILT_DEADZONE = 0.08f
+const val TILT_SENSITIVITY = 3.5f
+private const val TILT_SETTLE_EPSILON_PX = 0.05f
 
 private fun decodeSampledBitmap(path: String, maxDim: Int): Bitmap? {
     return runCatching {

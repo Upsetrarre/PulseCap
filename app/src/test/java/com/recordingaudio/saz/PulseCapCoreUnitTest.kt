@@ -27,7 +27,12 @@ import android.view.Surface
 import com.recordingaudio.saz.ui.AppScreen
 import com.recordingaudio.saz.ui.components.MainWaveformDefaults
 import com.recordingaudio.saz.ui.components.MotionParallaxMath
+import com.recordingaudio.saz.ui.components.TILT_DEADZONE
+import com.recordingaudio.saz.ui.components.TILT_MAX_OFFSET_PX
+import com.recordingaudio.saz.ui.components.TILT_SENSITIVITY
+import com.recordingaudio.saz.ui.components.TILT_SMOOTHING
 import com.recordingaudio.saz.ui.components.clampParallaxOffset
+import com.recordingaudio.saz.ui.components.computeTiltOffset
 import com.recordingaudio.saz.ui.components.remapMotionAxes
 import com.recordingaudio.saz.ui.theme.MAX_BOX_BRIGHTNESS
 import com.recordingaudio.saz.ui.theme.MIN_BOX_BRIGHTNESS
@@ -903,5 +908,63 @@ class PulseCapCoreUnitTest {
         assertEquals(1f, white.red, 0.0001f)
         assertEquals(1f, white.green, 0.0001f)
         assertEquals(1f, white.blue, 0.0001f)
+    }
+
+    @Test
+    fun spectralHue_mapsSilenceBassMidHighAndPopulatesRoundBarHues() {
+        val sampleRate = 48000
+        val fftSize = 1024
+        val half = fftSize / 2
+        val binHz = sampleRate.toDouble() / fftSize.toDouble()
+
+        // Silence returns neutral hue 195 deg
+        val emptyMags = FloatArray(half)
+        assertEquals(
+            AudioSignalAnalyzer.NEUTRAL_HUE,
+            AudioSignalAnalyzer.computeSpectralHue(emptyMags, fftSize, sampleRate, rms = 0.001f, silenceThreshold = 0.015f),
+            0.01f
+        )
+
+        // Pure bass (~100 Hz) -> ~12 deg
+        val bassMags = FloatArray(half).apply { this[(100.0 / binHz).toInt()] = 1.0f }
+        val bassHue = AudioSignalAnalyzer.computeSpectralHue(bassMags, fftSize, sampleRate, rms = 0.3f, silenceThreshold = 0.015f)
+        assertEquals(AudioSignalAnalyzer.BASS_HUE, bassHue, 1.0f)
+
+        // Pure mid (~1000 Hz) -> ~135 deg
+        val midMags = FloatArray(half).apply { this[(1000.0 / binHz).toInt()] = 1.0f }
+        val midHue = AudioSignalAnalyzer.computeSpectralHue(midMags, fftSize, sampleRate, rms = 0.3f, silenceThreshold = 0.015f)
+        assertEquals(AudioSignalAnalyzer.MID_HUE, midHue, 1.0f)
+
+        // Pure high (~6000 Hz) -> ~205 deg
+        val highMags = FloatArray(half).apply { this[(6000.0 / binHz).toInt()] = 1.0f }
+        val highHue = AudioSignalAnalyzer.computeSpectralHue(highMags, fftSize, sampleRate, rms = 0.3f, silenceThreshold = 0.015f)
+        assertEquals(AudioSignalAnalyzer.HIGH_HUE, highHue, 1.0f)
+
+        // Analyzer populates roundBarHues aligned with roundBars
+        val analyzer = AudioSignalAnalyzer(sampleRate = sampleRate, channels = 2, barCount = 32, fftSize = fftSize)
+        val tone = generateStereoSine(1000.0, sampleRate, fftSize, 0.6)
+        val res = analyzer.analyze(tone, tone.size, interpolate = true)
+        assertEquals(res.roundBars.size, res.roundBarHues.size)
+        assertTrue(res.roundBarHues.all { it in 0f..360f })
+    }
+
+    @Test
+    fun tiltBackgroundV2_matchesJsConstantsAndOffsetFormula() {
+        assertEquals(42f, TILT_MAX_OFFSET_PX, 0.001f)
+        assertEquals(0.30f, TILT_SMOOTHING, 0.001f)
+        assertEquals(0.08f, TILT_DEADZONE, 0.001f)
+        assertEquals(3.5f, TILT_SENSITIVITY, 0.001f)
+
+        val (dx, dy) = computeTiltOffset(linearX = 1.75f, linearY = -1.75f, rotation = Surface.ROTATION_0)
+        assertEquals(-21f, dx, 0.01f)
+        assertEquals(-21f, dy, 0.01f)
+
+        val (cx, cy) = computeTiltOffset(linearX = -20f, linearY = 20f, rotation = Surface.ROTATION_0)
+        assertEquals(42f, cx, 0.01f)
+        assertEquals(42f, cy, 0.01f)
+
+        val (rx, ry) = computeTiltOffset(linearX = 3.5f, linearY = 0f, rotation = Surface.ROTATION_90)
+        assertEquals(0f, rx, 0.01f)
+        assertEquals(42f, ry, 0.01f)
     }
 }

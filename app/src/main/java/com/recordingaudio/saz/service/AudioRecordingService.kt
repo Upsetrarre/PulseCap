@@ -917,6 +917,21 @@ class AudioRecordingService : Service() {
                     } else {
                         analysis.roundRightBars.toList()
                     }
+                    val roundHueList = if (lowPerfVisualizer) {
+                        List(activeVisualization.vnBarCount) { AudioSignalAnalyzer.NEUTRAL_HUE }
+                    } else {
+                        analysis.roundBarHues.toList()
+                    }
+                    val roundLeftHueList = if (lowPerfVisualizer) {
+                        List(activeVisualization.vnBarCount) { AudioSignalAnalyzer.NEUTRAL_HUE }
+                    } else {
+                        analysis.roundLeftHues.toList()
+                    }
+                    val roundRightHueList = if (lowPerfVisualizer) {
+                        List(activeVisualization.vnBarCount) { AudioSignalAnalyzer.NEUTRAL_HUE }
+                    } else {
+                        analysis.roundRightHues.toList()
+                    }
                     _snapshot.update { prev ->
                         prev.copy(
                             amplitude = analysis.rms,
@@ -924,6 +939,9 @@ class AudioRecordingService : Service() {
                             roundWaveformBars = roundList,
                             roundLeftBars = roundLeftList,
                             roundRightBars = roundRightList,
+                            roundWaveformHues = roundHueList,
+                            roundLeftHues = roundLeftHueList,
+                            roundRightHues = roundRightHueList,
                             waveformLeftBars = leftBars,
                             waveformRightBars = rightBars,
                             spectrumBars = bars,

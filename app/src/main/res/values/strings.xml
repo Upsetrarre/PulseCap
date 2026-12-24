@@ -122,6 +122,10 @@
     <string name="settings_box_hsv_title">Box Tint Color (HSV)</string>
     <string name="settings_box_static_tone">Static Surface Shade</string>
     <string name="vis_custom_hsv_title">Waveform Color (HSV)</string>
+    <string name="vis_full_color_title">Full Color (Spectrum)</string>
+    <string name="vis_full_color_desc">Bass: red-orange · Mid: green · High: cyan-blue</string>
+    <string name="playback_channel_name">Audio Playback</string>
+    <string name="playback_channel_description">Media controls for playing back saved recordings.</string>
     <string name="color_spectrum_more">More</string>
     <string name="color_spectrum_hue">Color Spectrum (Hue)</string>
     <string name="color_spectrum_saturation">Saturation</string>

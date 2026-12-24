@@ -35,6 +35,7 @@ import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import com.recordingaudio.saz.MainActivity
+import com.recordingaudio.saz.audio.AudioSignalAnalyzer
 import com.recordingaudio.saz.logging.LogManager
 import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.CaptureSignalState
@@ -48,6 +49,7 @@ import com.recordingaudio.saz.storage.RecordingFileManager
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -476,6 +478,9 @@ class FloatingControlManager(
                 roundBars = snapshot.roundWaveformBars,
                 roundLeftBars = snapshot.roundLeftBars,
                 roundRightBars = snapshot.roundRightBars,
+                roundHues = snapshot.roundWaveformHues,
+                roundLeftHues = snapshot.roundLeftHues,
+                roundRightHues = snapshot.roundRightHues,
                 visualization = snapshot.visualization,
                 channelCount = snapshot.diagnostics.channelCount,
                 isCaptureActive = snapshot.isCaptureActive,
@@ -914,11 +919,20 @@ class FloatingControlManager(
             "Radial menu opened (rightSide=$isRightSide, anim=${lastSnapshot.animationPreset.name}, spring=0.65f)"
         )
 
-        anchorView.alpha = 0f
-        anchorView.animate()
-            .alpha(1f)
-            .setDuration(if (reducedMotion) 60L else 150L)
-            .start()
+        // Seamless icon handoff: keep anchor fully opaque (zero disappear/reappear blink)
+        anchorView.alpha = 1f
+        if (!reducedMotion) {
+            anchorView.rotation = -45f
+            anchorView.scaleX = 0.90f
+            anchorView.scaleY = 0.90f
+            anchorView.animate()
+                .rotation(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(200L)
+                .setInterpolator(OvershootInterpolator(1.1f))
+                .start()
+        }
         actionButtons.forEachIndexed { idx, btn ->
             val targetAlpha = if (btn.isEnabled) 1f else 0.55f
             val delayMs = if (reducedMotion) 0L else idx * timing.staggerMs
@@ -929,16 +943,16 @@ class FloatingControlManager(
                     .setInterpolator(DecelerateInterpolator())
                     .start()
             } else {
-                // Scatter outward from the stacked anchor bubble to each radial position
+                // Stay hidden until stagger begins, then travel fully solid all the way to destination
                 btn.animate()
-                    .alpha(targetAlpha)
                     .translationX(0f)
                     .translationY(0f)
                     .scaleX(1.0f)
                     .scaleY(1.0f)
                     .setStartDelay(delayMs)
                     .setDuration(240L)
-                    .setInterpolator(OvershootInterpolator(1.15f))
+                    .setInterpolator(OvershootInterpolator(1.12f))
+                    .withStartAction { btn.alpha = targetAlpha }
                     .start()
             }
         }
@@ -972,7 +986,14 @@ class FloatingControlManager(
         isCollapsing = true
         val timing = animationTimingForPreset(lastSnapshot.animationPreset)
         val reducedMotion = lastSnapshot.animationPreset.reducedMotion || isSystemReducedMotion()
-        val gatherDurationMs = if (reducedMotion) 65L else maxOf(timing.closeDurationMs, 175L)
+        val gatherDurationMs = if (reducedMotion) 65L else maxOf(timing.closeDurationMs, 190L)
+        val anchorView = mv.getChildAt(0)
+        // Buttons are disabled during close, so raise the anchor visually so icons tuck cleanly behind it
+        if (anchorView != null) {
+            anchorView.elevation = dp(16).toFloat()
+            anchorView.bringToFront()
+        }
+        var maxFinishMs = gatherDurationMs
         buttons.forEachIndexed { idx, btn ->
             btn.isEnabled = false
             btn.isClickable = false
@@ -986,28 +1007,39 @@ class FloatingControlManager(
                     .setInterpolator(DecelerateInterpolator())
                     .start()
             } else {
-                // Gather all radial buttons back into the anchor bubble center before closing
+                // Keep buttons fully visible all the way until they reach the anchor destination, then hide
                 val offset = btn.tag as? Pair<*, *>
                 val dx = (offset?.first as? Float) ?: 0f
                 val dy = (offset?.second as? Float) ?: 0f
+                maxFinishMs = maxOf(maxFinishMs, delayMs + gatherDurationMs)
                 btn.animate()
-                    .alpha(0f)
                     .translationX(dx)
                     .translationY(dy)
-                    .scaleX(0.35f)
-                    .scaleY(0.35f)
+                    .scaleX(0.42f)
+                    .scaleY(0.42f)
                     .setStartDelay(delayMs)
                     .setDuration(gatherDurationMs)
-                    .setInterpolator(AccelerateInterpolator(1.2f))
+                    .setInterpolator(AccelerateInterpolator(1.15f))
+                    .withEndAction { btn.alpha = 0f }
                     .start()
             }
         }
         mv.animate().cancel()
-        mv.animate()
-            .alpha(0f)
-            .setDuration(gatherDurationMs + if (reducedMotion) 0L else timing.staggerMs * 2L)
-            .withEndAction { finalizeCollapseImmediate() }
-            .start()
+        if (reducedMotion) {
+            mv.postDelayed({ finalizeCollapseImmediate() }, 70L)
+        } else {
+            // Keep menuView & anchor icon fully visible (no blink) until every button arrives, then swap seamlessly
+            anchorView?.animate()?.cancel()
+            anchorView?.animate()
+                ?.rotation(45f)
+                ?.scaleX(0.95f)
+                ?.scaleY(0.95f)
+                ?.setDuration(maxFinishMs)
+                ?.setInterpolator(DecelerateInterpolator())
+                ?.withEndAction { finalizeCollapseImmediate() }
+                ?.start()
+                ?: mv.postDelayed({ finalizeCollapseImmediate() }, maxFinishMs)
+        }
     }
 
     private fun finalizeCollapseImmediate() {
@@ -1842,6 +1874,9 @@ private class FloatingWaveformView(context: Context) : View(context) {
     private var roundBars: List<Float> = emptyList()
     private var roundLeftBars: List<Float> = emptyList()
     private var roundRightBars: List<Float> = emptyList()
+    private var roundHues: List<Float> = emptyList()
+    private var roundLeftHues: List<Float> = emptyList()
+    private var roundRightHues: List<Float> = emptyList()
     private var visualization: VisualizationSettings = VisualizationSettings()
     private var channelCount: Int = 2
     private var isCaptureActive: Boolean = false
@@ -1869,6 +1904,9 @@ private class FloatingWaveformView(context: Context) : View(context) {
         roundBars: List<Float>,
         roundLeftBars: List<Float>,
         roundRightBars: List<Float>,
+        roundHues: List<Float>,
+        roundLeftHues: List<Float>,
+        roundRightHues: List<Float>,
         visualization: VisualizationSettings,
         channelCount: Int,
         isCaptureActive: Boolean,
@@ -1881,6 +1919,9 @@ private class FloatingWaveformView(context: Context) : View(context) {
         this.roundBars = roundBars
         this.roundLeftBars = roundLeftBars
         this.roundRightBars = roundRightBars
+        this.roundHues = roundHues
+        this.roundLeftHues = roundLeftHues
+        this.roundRightHues = roundRightHues
         this.visualization = visualization
         this.channelCount = channelCount
         this.isCaptureActive = isCaptureActive
@@ -1925,7 +1966,8 @@ private class FloatingWaveformView(context: Context) : View(context) {
             else -> Color.parseColor("#88F43F5E")
         }
 
-        val shaderKey = "${h.toInt()}_${visualization.colorPreset.name}_${visualization.useCustomColor}_${visualization.customHue.toInt()}_${(visualization.customSaturation * 100).toInt()}_${(customV * 100).toInt()}"
+        val fullColor = visualization.fullColorMode
+        val shaderKey = "${h.toInt()}_${visualization.colorPreset.name}_${visualization.useCustomColor}_${fullColor}_${visualization.customHue.toInt()}_${(visualization.customSaturation * 100).toInt()}_${(customV * 100).toInt()}"
         if (activeShaderKey != shaderKey || activeGradient == null) {
             activeShaderKey = shaderKey
             activeGradient = LinearGradient(
@@ -1950,12 +1992,24 @@ private class FloatingWaveformView(context: Context) : View(context) {
                 )
                 val barW = baseW.coerceIn(1.5f, (slotW * 0.82f).coerceAtLeast(1.5f))
                 val maxBarH = h * 0.88f
+                val idleDotColor = if (fullColor) {
+                    if (isCaptureActive) Color.argb(140, 255, 255, 255) else Color.argb(72, 255, 255, 255)
+                } else {
+                    primaryColor
+                }
                 barPaint.shader = null
-                barPaint.color = primaryColor
                 for (i in 0 until count) {
                     // Drain already-entered bars smoothly to flat dots when silence arrives
                     val amp = if (isCaptureActive && i < source.size) source[i].coerceIn(0f, 1f) else 0f
                     val bh = if (amp <= 0.002f) barW else (amp * maxBarH).coerceAtLeast(barW)
+                    barPaint.color = when {
+                        amp <= 0.002f -> idleDotColor
+                        fullColor -> {
+                            val hue = if (i < roundHues.size) roundHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
+                            Color.HSVToColor(floatArrayOf(hue, 0.92f, 0.98f))
+                        }
+                        else -> primaryColor
+                    }
                     val left = i * slotW + (slotW - barW) / 2f
                     rect.set(left, cy - bh / 2f, left + barW, cy + bh / 2f)
                     canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
@@ -1978,18 +2032,42 @@ private class FloatingWaveformView(context: Context) : View(context) {
                     context.resources.displayMetrics
                 )
                 val barW = baseW.coerceIn(1.5f, (slotW * 0.82f).coerceAtLeast(1.5f))
+                val idleDotL = if (fullColor) {
+                    if (isCaptureActive) Color.argb(140, 255, 255, 255) else Color.argb(72, 255, 255, 255)
+                } else {
+                    primaryColor
+                }
+                val idleDotR = if (fullColor) {
+                    if (isCaptureActive) Color.argb(128, 255, 255, 255) else Color.argb(62, 255, 255, 255)
+                } else {
+                    secondaryColor
+                }
                 barPaint.shader = null
                 for (i in 0 until count) {
                     val left = i * slotW + (slotW - barW) / 2f
                     val lAmp = if (isCaptureActive && i < srcL.size) srcL[i].coerceIn(0f, 1f) else 0f
                     val lh = if (lAmp <= 0.002f) barW else (lAmp * laneMaxH).coerceAtLeast(barW)
-                    barPaint.color = primaryColor
+                    barPaint.color = when {
+                        lAmp <= 0.002f -> idleDotL
+                        fullColor -> {
+                            val hue = if (i < roundLeftHues.size) roundLeftHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
+                            Color.HSVToColor(floatArrayOf(hue, 0.92f, 0.98f))
+                        }
+                        else -> primaryColor
+                    }
                     rect.set(left, topCy - lh / 2f, left + barW, topCy + lh / 2f)
                     canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
                     if (!isMono) {
                         val rAmp = if (isCaptureActive && i < srcR.size) srcR[i].coerceIn(0f, 1f) else 0f
                         val rh = if (rAmp <= 0.002f) barW else (rAmp * laneMaxH).coerceAtLeast(barW)
-                        barPaint.color = secondaryColor
+                        barPaint.color = when {
+                            rAmp <= 0.002f -> idleDotR
+                            fullColor -> {
+                                val hue = if (i < roundRightHues.size) roundRightHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
+                                Color.HSVToColor(floatArrayOf(hue, 0.84f, 0.94f))
+                            }
+                            else -> secondaryColor
+                        }
                         rect.set(left, botCy - rh / 2f, left + barW, botCy + rh / 2f)
                         canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
                     }
@@ -2013,14 +2091,25 @@ private class FloatingWaveformView(context: Context) : View(context) {
 
                 if (!isAudio || spectrumBars.isEmpty()) return
 
-                barPaint.shader = activeGradient
+                barPaint.shader = if (fullColor) null else activeGradient
                 val count = spectrumBars.size
                 val slotW = w / count.toFloat()
                 val barW = (slotW * 0.68f * thickness).coerceIn(1.8f, (slotW * 0.94f).coerceAtLeast(1.8f))
                 val maxH = (plotBottom - 2f).coerceAtLeast(8f)
+                val minF = visualization.freqMinHz.coerceAtLeast(10).toDouble()
+                val maxF = visualization.freqMaxHz.coerceAtLeast(visualization.freqMinHz + 100).toDouble()
                 for (i in 0 until count) {
                     val amp = (spectrumBars[i] * gain).coerceIn(0f, 1f)
                     if (amp <= 0.006f) continue
+                    if (fullColor) {
+                        val freqHz = minF * (maxF / minF).pow((i + 0.5) / count.toDouble())
+                        val hue = when {
+                            freqHz < 250.0 -> AudioSignalAnalyzer.BASS_HUE
+                            freqHz < 2500.0 -> AudioSignalAnalyzer.MID_HUE
+                            else -> AudioSignalAnalyzer.HIGH_HUE
+                        }
+                        barPaint.color = Color.HSVToColor(floatArrayOf(hue, 0.92f, 0.98f))
+                    }
                     val bh = (amp * maxH).coerceAtLeast(2.5f)
                     val left = i * slotW + (slotW - barW) / 2f
                     rect.set(left, plotBottom - bh, left + barW, plotBottom)

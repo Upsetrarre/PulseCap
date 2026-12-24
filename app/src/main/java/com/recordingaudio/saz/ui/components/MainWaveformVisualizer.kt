@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.recordingaudio.saz.audio.AudioSignalAnalyzer
 import com.recordingaudio.saz.model.CaptureDiagnostics
 import com.recordingaudio.saz.model.CaptureSignalState
 import com.recordingaudio.saz.model.RecordingState
@@ -75,8 +76,12 @@ fun MainWaveformVisualizer(
     roundBars: List<Float> = emptyList(),
     roundLeftBars: List<Float> = emptyList(),
     roundRightBars: List<Float> = emptyList(),
+    roundHues: List<Float> = emptyList(),
+    roundLeftHues: List<Float> = emptyList(),
+    roundRightHues: List<Float> = emptyList(),
     modifier: Modifier = Modifier
 ) {
+    val fullColor = visualization.fullColorMode
     val isRoundBarsMode = visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM ||
         visualization.mode == VisualizationMode.STEREO_WAVEFORM
     val customV = visualization.customValue.coerceIn(0f, 1f)
@@ -239,13 +244,15 @@ fun MainWaveformVisualizer(
                 when (visualization.mode) {
                     VisualizationMode.TIME_DOMAIN_WAVEFORM -> {
                         // RoundBars VN preset: mirrored round bars, flat_dots idle state, no guide line
-                        val dotColor = if (isCaptureActive) {
+                        val dotColor = if (fullColor) {
+                            if (isCaptureActive) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.28f)
+                        } else if (isCaptureActive) {
                             primaryColor.copy(alpha = 0.82f)
                         } else {
                             primaryColor.copy(alpha = 0.34f)
                         }
-                        val customBrush = remember(primaryColor, secondaryColor, visualization.useCustomColor) {
-                            if (visualization.useCustomColor) {
+                        val customBrush = remember(primaryColor, secondaryColor, visualization.useCustomColor, fullColor) {
+                            if (!fullColor && visualization.useCustomColor) {
                                 Brush.verticalGradient(listOf(primaryColor, secondaryColor, primaryColor))
                             } else {
                                 null
@@ -282,7 +289,15 @@ fun MainWaveformVisualizer(
                                     )
                                 } else {
                                     val barH = (rawAmp * maxBarHeight).coerceAtLeast(barWidth)
-                                    if (customBrush != null) {
+                                    if (fullColor) {
+                                        val hue = if (i < roundHues.size) roundHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
+                                        drawRoundRect(
+                                            color = hsvToColor(hue, 0.92f, 0.98f),
+                                            topLeft = Offset(cx - barWidth / 2f, cy - barH / 2f),
+                                            size = Size(barWidth, barH),
+                                            cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                        )
+                                    } else if (customBrush != null) {
                                         drawRoundRect(
                                             brush = customBrush,
                                             topLeft = Offset(cx - barWidth / 2f, cy - barH / 2f),
@@ -304,8 +319,20 @@ fun MainWaveformVisualizer(
 
                     VisualizationMode.STEREO_WAVEFORM -> {
                         // Unified with RoundBars VN preset: separate L/R channels with flat_dots idle & no guide lines
-                        val dotColorL = if (isCaptureActive) primaryColor.copy(alpha = 0.82f) else primaryColor.copy(alpha = 0.34f)
-                        val dotColorR = if (isCaptureActive) secondaryColor.copy(alpha = 0.78f) else secondaryColor.copy(alpha = 0.30f)
+                        val dotColorL = if (fullColor) {
+                            if (isCaptureActive) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.28f)
+                        } else if (isCaptureActive) {
+                            primaryColor.copy(alpha = 0.82f)
+                        } else {
+                            primaryColor.copy(alpha = 0.34f)
+                        }
+                        val dotColorR = if (fullColor) {
+                            if (isCaptureActive) Color.White.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.24f)
+                        } else if (isCaptureActive) {
+                            secondaryColor.copy(alpha = 0.78f)
+                        } else {
+                            secondaryColor.copy(alpha = 0.30f)
+                        }
                         val vnWidthDp = visualization.vnBarWidthPx.coerceIn(1.0f, 8.0f).dp
                         Box(
                             modifier = Modifier
@@ -337,8 +364,14 @@ fun MainWaveformVisualizer(
                                         drawCircle(color = dotColorL, radius = dotRadius, center = Offset(cx, topLaneCy))
                                     } else {
                                         val lh = (lAmp * laneMaxH).coerceAtLeast(barWidth)
+                                        val lColor = if (fullColor) {
+                                            val hue = if (i < roundLeftHues.size) roundLeftHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
+                                            hsvToColor(hue, 0.92f, 0.98f)
+                                        } else {
+                                            primaryColor
+                                        }
                                         drawRoundRect(
-                                            color = primaryColor,
+                                            color = lColor,
                                             topLeft = Offset(cx - barWidth / 2f, topLaneCy - lh / 2f),
                                             size = Size(barWidth, lh),
                                             cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
@@ -350,8 +383,14 @@ fun MainWaveformVisualizer(
                                             drawCircle(color = dotColorR, radius = dotRadius, center = Offset(cx, bottomLaneCy))
                                         } else {
                                             val rh = (rAmp * laneMaxH).coerceAtLeast(barWidth)
+                                            val rColor = if (fullColor) {
+                                                val hue = if (i < roundRightHues.size) roundRightHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
+                                                hsvToColor(hue, 0.84f, 0.94f)
+                                            } else {
+                                                secondaryColor
+                                            }
                                             drawRoundRect(
-                                                color = secondaryColor,
+                                                color = rColor,
                                                 topLeft = Offset(cx - barWidth / 2f, bottomLaneCy - rh / 2f),
                                                 size = Size(barWidth, rh),
                                                 cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
@@ -400,18 +439,35 @@ fun MainWaveformVisualizer(
                             val barWidth = (slotW * 0.68f * thickness).coerceIn(2f, (slotW * 0.94f).coerceAtLeast(2f))
                             val maxH = size.height * 0.96f
                             val minH = 3.dp.toPx()
+                            val minF = visualization.freqMinHz.coerceAtLeast(10).toDouble()
+                            val maxF = visualization.freqMaxHz.coerceAtLeast(visualization.freqMinHz + 100).toDouble()
 
                             for (i in 0 until count) {
                                 val amp = (spectrumBars[i] * gain).coerceIn(0f, 1f)
                                 if (amp <= 0.006f) continue
                                 val bh = (amp * maxH).coerceAtLeast(minH)
                                 val x = i * slotW + (slotW - barWidth) / 2f
-                                drawRoundRect(
-                                    brush = spectrumBrush,
-                                    topLeft = Offset(x, size.height - bh),
-                                    size = Size(barWidth, bh),
-                                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
-                                )
+                                if (fullColor) {
+                                    val freqHz = minF * (maxF / minF).pow((i + 0.5) / count.toDouble())
+                                    val hue = when {
+                                        freqHz < 250.0 -> AudioSignalAnalyzer.BASS_HUE
+                                        freqHz < 2500.0 -> AudioSignalAnalyzer.MID_HUE
+                                        else -> AudioSignalAnalyzer.HIGH_HUE
+                                    }
+                                    drawRoundRect(
+                                        color = hsvToColor(hue, 0.92f, 0.98f),
+                                        topLeft = Offset(x, size.height - bh),
+                                        size = Size(barWidth, bh),
+                                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                    )
+                                } else {
+                                    drawRoundRect(
+                                        brush = spectrumBrush,
+                                        topLeft = Offset(x, size.height - bh),
+                                        size = Size(barWidth, bh),
+                                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                    )
+                                }
                             }
                         }
                     }

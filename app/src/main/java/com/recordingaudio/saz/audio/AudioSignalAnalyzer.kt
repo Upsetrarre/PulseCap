@@ -26,6 +26,9 @@ data class PcmFrameAnalysis(
     val roundBars: FloatArray = FloatArray(AudioSignalAnalyzer.VN_BAR_COUNT),
     val roundLeftBars: FloatArray = FloatArray(AudioSignalAnalyzer.VN_BAR_COUNT),
     val roundRightBars: FloatArray = FloatArray(AudioSignalAnalyzer.VN_BAR_COUNT),
+    val roundBarHues: FloatArray = FloatArray(AudioSignalAnalyzer.VN_BAR_COUNT) { AudioSignalAnalyzer.NEUTRAL_HUE },
+    val roundLeftHues: FloatArray = FloatArray(AudioSignalAnalyzer.VN_BAR_COUNT) { AudioSignalAnalyzer.NEUTRAL_HUE },
+    val roundRightHues: FloatArray = FloatArray(AudioSignalAnalyzer.VN_BAR_COUNT) { AudioSignalAnalyzer.NEUTRAL_HUE },
     val waveformLeftBars: FloatArray,
     val waveformRightBars: FloatArray,
     val spectrumBars: FloatArray
@@ -95,6 +98,9 @@ class AudioSignalAnalyzer(
     private var vnHistory = FloatArray(activeVnBarCount) { 0f }
     private var vnLeftHistory = FloatArray(activeVnBarCount) { 0f }
     private var vnRightHistory = FloatArray(activeVnBarCount) { 0f }
+    private var vnHueHistory = FloatArray(activeVnBarCount) { NEUTRAL_HUE }
+    private var vnLeftHueHistory = FloatArray(activeVnBarCount) { NEUTRAL_HUE }
+    private var vnRightHueHistory = FloatArray(activeVnBarCount) { NEUTRAL_HUE }
     private var vnSmoothedLevel = 0f
     private var vnLeftSmoothed = 0f
     private var vnRightSmoothed = 0f
@@ -176,6 +182,9 @@ class AudioSignalAnalyzer(
             vnHistory = FloatArray(activeVnBarCount) { 0f }
             vnLeftHistory = FloatArray(activeVnBarCount) { 0f }
             vnRightHistory = FloatArray(activeVnBarCount) { 0f }
+            vnHueHistory = FloatArray(activeVnBarCount) { NEUTRAL_HUE }
+            vnLeftHueHistory = FloatArray(activeVnBarCount) { NEUTRAL_HUE }
+            vnRightHueHistory = FloatArray(activeVnBarCount) { NEUTRAL_HUE }
         }
 
         if (cfg.fftSize != activeFftSize) {
@@ -199,6 +208,9 @@ class AudioSignalAnalyzer(
         vnHistory.fill(0f)
         vnLeftHistory.fill(0f)
         vnRightHistory.fill(0f)
+        vnHueHistory.fill(NEUTRAL_HUE)
+        vnLeftHueHistory.fill(NEUTRAL_HUE)
+        vnRightHueHistory.fill(NEUTRAL_HUE)
         vnSmoothedLevel = 0f
         vnLeftSmoothed = 0f
         vnRightSmoothed = 0f
@@ -235,6 +247,9 @@ class AudioSignalAnalyzer(
                 roundBars = FloatArray(activeVnBarCount) { 0f },
                 roundLeftBars = FloatArray(activeVnBarCount) { 0f },
                 roundRightBars = FloatArray(activeVnBarCount) { 0f },
+                roundBarHues = FloatArray(activeVnBarCount) { NEUTRAL_HUE },
+                roundLeftHues = FloatArray(activeVnBarCount) { NEUTRAL_HUE },
+                roundRightHues = FloatArray(activeVnBarCount) { NEUTRAL_HUE },
                 waveformLeftBars = FloatArray(waveformBarCount) { 0f },
                 waveformRightBars = FloatArray(waveformBarCount) { 0f },
                 spectrumBars = FloatArray(activeBarCount) { 0f }
@@ -418,6 +433,21 @@ class AudioSignalAnalyzer(
             outBars[b] = smoothedBars[b]
         }
 
+        val spectralHue = computeSpectralHue(
+            magnitudes = magnitudes,
+            fftSize = activeFftSize,
+            sampleRate = sampleRate,
+            rms = if (allZero) 0f else rms,
+            silenceThreshold = activeVnSilenceThreshold
+        )
+        val vnSpeedHue = activeVnScrollSpeed.coerceIn(1, vnHueHistory.size)
+        pushHistoryValue(vnHueHistory, spectralHue, vnSpeedHue)
+        pushHistoryValue(vnLeftHueHistory, spectralHue, vnSpeedHue)
+        pushHistoryValue(vnRightHueHistory, spectralHue, vnSpeedHue)
+        val orderedVnHues = orderHistory(vnHueHistory, activeScrollDirection)
+        val orderedVnLeftHues = orderHistory(vnLeftHueHistory, activeScrollDirection)
+        val orderedVnRightHues = orderHistory(vnRightHueHistory, activeScrollDirection)
+
         return PcmFrameAnalysis(
             sampleCount = sampleCount,
             byteCount = sampleCount * 2,
@@ -432,10 +462,21 @@ class AudioSignalAnalyzer(
             roundBars = orderedVn,
             roundLeftBars = orderedVnLeft,
             roundRightBars = orderedVnRight,
+            roundBarHues = orderedVnHues,
+            roundLeftHues = orderedVnLeftHues,
+            roundRightHues = orderedVnRightHues,
             waveformLeftBars = orderedLeft,
             waveformRightBars = orderedRight,
             spectrumBars = outBars
         )
+    }
+
+    private fun pushHistoryValue(history: FloatArray, value: Float, speed: Int) {
+        val s = speed.coerceIn(1, history.size)
+        System.arraycopy(history, s, history, 0, history.size - s)
+        for (i in (history.size - s) until history.size) {
+            history[i] = value
+        }
     }
 
     /** Exact roundbars-vn-preset.js DSP step: noise gate -> sensitivity scale -> lerp smoothing -> shift left. */
@@ -516,6 +557,10 @@ class AudioSignalAnalyzer(
         const val VN_SILENCE_THRESHOLD = 0.015f
         const val VN_SMOOTHING = 0.6f
         const val VN_SCROLL_SPEED = 2
+        const val NEUTRAL_HUE = 195f
+        const val BASS_HUE = 12f
+        const val MID_HUE = 135f
+        const val HIGH_HUE = 205f
         const val DEFAULT_WINDOW_DURATION_MS = 600
         const val MIN_WINDOW_DURATION_MS = 200
         const val MAX_WINDOW_DURATION_MS = 1000
@@ -525,6 +570,63 @@ class AudioSignalAnalyzer(
         const val SPECTRUM_FLOOR_DB = -72f
         private const val WAVEFORM_ATTACK = 0.72f
         private const val WAVEFORM_DECAY = 0.32f
+
+        /**
+         * Computes dominant spectral hue [0..360] using circular cos/sin vector blending:
+         * - Bass (20..250 Hz) -> 12 deg (red-orange)
+         * - Mid (250..2500 Hz) -> 135 deg (green)
+         * - High (2500..16000 Hz) -> 205 deg (cyan-blue)
+         * Returns [NEUTRAL_HUE] when silent or empty.
+         */
+        fun computeSpectralHue(
+            magnitudes: FloatArray,
+            fftSize: Int,
+            sampleRate: Int,
+            rms: Float,
+            silenceThreshold: Float
+        ): Float {
+            if (rms < silenceThreshold || magnitudes.isEmpty() || fftSize <= 0 || sampleRate <= 0) {
+                return NEUTRAL_HUE
+            }
+            val binHz = sampleRate.toDouble() / fftSize.toDouble()
+            var lowSum = 0.0
+            var lowCount = 0
+            var midSum = 0.0
+            var midCount = 0
+            var highSum = 0.0
+            var highCount = 0
+
+            for (i in magnitudes.indices) {
+                val hz = i * binHz
+                val v = magnitudes[i].toDouble().coerceAtLeast(0.0)
+                if (hz >= 20.0 && hz < 250.0) {
+                    lowSum += v; lowCount++
+                } else if (hz >= 250.0 && hz < 2500.0) {
+                    midSum += v; midCount++
+                } else if (hz >= 2500.0 && hz <= 16000.0) {
+                    highSum += v; highCount++
+                }
+            }
+
+            val low = if (lowCount > 0) lowSum / lowCount else 0.0
+            val mid = if (midCount > 0) midSum / midCount else 0.0
+            val high = if (highCount > 0) highSum / highCount else 0.0
+            val total = low + mid + high + 1e-6
+
+            val wLow = low / total
+            val wMid = mid / total
+            val wHigh = high / total
+
+            val radL = BASS_HUE * PI / 180.0
+            val radM = MID_HUE * PI / 180.0
+            val radH = HIGH_HUE * PI / 180.0
+
+            val x = wLow * cos(radL) + wMid * cos(radM) + wHigh * cos(radH)
+            val y = wLow * sin(radL) + wMid * sin(radM) + wHigh * sin(radH)
+            var hue = (kotlin.math.atan2(y, x) * 180.0 / PI).toFloat()
+            if (hue < 0f) hue += 360f
+            return hue
+        }
 
         fun normalizeFftSize(raw: Int): Int {
             return when {
