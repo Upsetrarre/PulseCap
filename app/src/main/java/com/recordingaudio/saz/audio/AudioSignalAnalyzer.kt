@@ -23,6 +23,7 @@ data class PcmFrameAnalysis(
     val signalState: CaptureSignalState,
     val dominantFrequencyHz: Float,
     val waveformBars: FloatArray,
+    val roundBars: FloatArray = FloatArray(AudioSignalAnalyzer.VN_BAR_COUNT),
     val waveformLeftBars: FloatArray,
     val waveformRightBars: FloatArray,
     val spectrumBars: FloatArray
@@ -78,6 +79,9 @@ class AudioSignalAnalyzer(
     private val monoHistory = FloatArray(MAX_HISTORY_SLOTS) { 0f }
     private val leftHistory = FloatArray(MAX_HISTORY_SLOTS) { 0f }
     private val rightHistory = FloatArray(MAX_HISTORY_SLOTS) { 0f }
+    // Dedicated RoundBars VN 72-bar scrolling history (RMS + noise gate + right-to-left shift)
+    private val vnHistory = FloatArray(VN_BAR_COUNT) { 0f }
+    private var vnSmoothedLevel = 0f
     private var avgChunkDurationMs: Float = (1024f * 1000f / sampleRate.coerceAtLeast(8000)).coerceIn(4f, 100f)
     private var hasChunkTiming: Boolean = false
 
@@ -150,6 +154,8 @@ class AudioSignalAnalyzer(
         monoHistory.fill(0f)
         leftHistory.fill(0f)
         rightHistory.fill(0f)
+        vnHistory.fill(0f)
+        vnSmoothedLevel = 0f
         hasChunkTiming = false
         avgChunkDurationMs = (1024f * 1000f / sampleRate.coerceAtLeast(8000)).coerceIn(4f, 100f)
         lastMonoEnv = 0f
@@ -180,6 +186,7 @@ class AudioSignalAnalyzer(
                 signalState = CaptureSignalState.NO_DATA,
                 dominantFrequencyHz = 0f,
                 waveformBars = FloatArray(waveformBarCount) { 0f },
+                roundBars = FloatArray(VN_BAR_COUNT) { 0f },
                 waveformLeftBars = FloatArray(waveformBarCount) { 0f },
                 waveformRightBars = FloatArray(waveformBarCount) { 0f },
                 spectrumBars = FloatArray(activeBarCount) { 0f }
@@ -264,6 +271,19 @@ class AudioSignalAnalyzer(
         val orderedMono = orderHistory(resampleWindow(monoHistory, windowChunks, waveformBarCount), activeScrollDirection)
         val orderedLeft = orderHistory(resampleWindow(leftHistory, windowChunks, waveformBarCount), activeScrollDirection)
         val orderedRight = orderHistory(resampleWindow(rightHistory, windowChunks, waveformBarCount), activeScrollDirection)
+
+        // --- RoundBars VN DSP (pure RMS + 0.015 gate + 0.6 smoothing + shift 2/frame) ---
+        val vnGated = if (allZero || rms < VN_SILENCE_THRESHOLD) 0f else rms
+        val vnTarget = (vnGated * 3.8f * VN_SENSITIVITY).coerceIn(0f, 1f)
+        val vnAlpha = 1f - VN_SMOOTHING.coerceIn(0.05f, 0.95f)
+        vnSmoothedLevel += (vnTarget - vnSmoothedLevel) * vnAlpha
+        if (vnSmoothedLevel < 0.002f) vnSmoothedLevel = 0f
+        val vnSpeed = VN_SCROLL_SPEED.coerceIn(1, vnHistory.size)
+        System.arraycopy(vnHistory, vnSpeed, vnHistory, 0, vnHistory.size - vnSpeed)
+        for (i in (vnHistory.size - vnSpeed) until vnHistory.size) {
+            vnHistory[i] = vnSmoothedLevel
+        }
+        val orderedVn = orderHistory(vnHistory, activeScrollDirection)
 
         // --- Configurable Radix-2 FFT Frequency Spectrum ---
         real.fill(0f)
@@ -356,6 +376,7 @@ class AudioSignalAnalyzer(
             signalState = signalState,
             dominantFrequencyHz = dominantHz,
             waveformBars = orderedMono,
+            roundBars = orderedVn,
             waveformLeftBars = orderedLeft,
             waveformRightBars = orderedRight,
             spectrumBars = outBars
@@ -415,6 +436,11 @@ class AudioSignalAnalyzer(
 
     companion object {
         const val DEFAULT_WAVEFORM_BAR_COUNT = 28
+        const val VN_BAR_COUNT = 72
+        const val VN_SENSITIVITY = 0.9f
+        const val VN_SILENCE_THRESHOLD = 0.015f
+        const val VN_SMOOTHING = 0.6f
+        const val VN_SCROLL_SPEED = 2
         const val DEFAULT_WINDOW_DURATION_MS = 600
         const val MIN_WINDOW_DURATION_MS = 200
         const val MAX_WINDOW_DURATION_MS = 1000

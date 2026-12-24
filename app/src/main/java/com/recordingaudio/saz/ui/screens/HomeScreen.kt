@@ -32,14 +32,17 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FiberManualRecord
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.recordingaudio.saz.R
 import com.recordingaudio.saz.model.AudioQualityPreset
+import com.recordingaudio.saz.model.AudioSourceMode
 import com.recordingaudio.saz.model.CaptureSignalState
 import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
@@ -90,6 +94,7 @@ fun HomeScreen(
     onToggleFloatingWaveform: () -> Unit,
     onEnableCapturePreview: () -> Unit = {},
     onStopCapturePreview: () -> Unit = {},
+    onSelectAudioSourceMode: (AudioSourceMode) -> Unit = {},
     updateResult: UpdateCheckResult = UpdateCheckResult(),
     onOpenUpdateUrl: (String) -> Unit = {},
     storageInfo: StorageInfo = StorageInfo(),
@@ -327,6 +332,7 @@ fun HomeScreen(
                 CaptureConsoleCard(
                     snapshot = snapshot,
                     selectedPreset = settings.audioQualityPreset,
+                    selectedSourceMode = settings.audioSourceMode,
                     storageInfo = storageInfo,
                     lowPerformanceVisualizer = settings.lowPerformanceVisualizer,
                     audioIconSize = audioIconSize,
@@ -338,7 +344,8 @@ fun HomeScreen(
                     onOpenQualityDialog = onOpenQualityDialog,
                     onToggleFloatingWaveform = onToggleFloatingWaveform,
                     onEnableCapturePreview = onEnableCapturePreview,
-                    onStopCapturePreview = onStopCapturePreview
+                    onStopCapturePreview = onStopCapturePreview,
+                    onSelectAudioSourceMode = onSelectAudioSourceMode
                 )
             }
 
@@ -357,6 +364,7 @@ fun HomeScreen(
 private fun CaptureConsoleCard(
     snapshot: RecordingSnapshot,
     selectedPreset: AudioQualityPreset,
+    selectedSourceMode: AudioSourceMode,
     storageInfo: StorageInfo,
     lowPerformanceVisualizer: Boolean,
     audioIconSize: Dp,
@@ -368,9 +376,15 @@ private fun CaptureConsoleCard(
     onOpenQualityDialog: () -> Unit,
     onToggleFloatingWaveform: () -> Unit,
     onEnableCapturePreview: () -> Unit,
-    onStopCapturePreview: () -> Unit
+    onStopCapturePreview: () -> Unit,
+    onSelectAudioSourceMode: (AudioSourceMode) -> Unit
 ) {
     val activePreset = if (snapshot.state == RecordingState.IDLE) selectedPreset else snapshot.activePreset
+    val activeSource = if (snapshot.state == RecordingState.IDLE && !snapshot.isCaptureActive) {
+        selectedSourceMode
+    } else {
+        snapshot.audioSourceMode
+    }
     val statusColor = when (snapshot.state) {
         RecordingState.RECORDING -> SignalCoral
         RecordingState.PAUSED -> SignalAmber
@@ -466,21 +480,64 @@ private fun CaptureConsoleCard(
                 )
                 Text(
                     text = if (snapshot.state == RecordingState.IDLE) {
-                        "${activePreset.sampleRate / 1000} kHz · Stereo · ${activePreset.bitrateKbps} kbps"
+                        "${activePreset.sampleRate / 1000} kHz · ${
+                            if (activeSource == AudioSourceMode.MICROPHONE) stringResource(R.string.source_microphone) else stringResource(R.string.source_internal)
+                        } · ${activePreset.bitrateKbps} kbps"
                     } else {
-                        snapshot.activeEncoderBackend.ifBlank { "${activePreset.codecLabel} Internal Playback" }
+                        snapshot.activeEncoderBackend.ifBlank {
+                            "${activePreset.codecLabel} ${
+                                if (activeSource == AudioSourceMode.MICROPHONE) stringResource(R.string.source_microphone) else "Internal Playback"
+                            }"
+                        }
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            // Full-width Studio Audio Visualizer (Time-Domain / Spectrum / Stereo, shares PCM source with floating overlay)
+            // Strictly isolated source selector: Internal Audio only OR Microphone only
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = selectedSourceMode == AudioSourceMode.INTERNAL,
+                    enabled = snapshot.state == RecordingState.IDLE,
+                    onClick = { onSelectAudioSourceMode(AudioSourceMode.INTERNAL) },
+                    label = { Text(stringResource(R.string.source_internal)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Speaker,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("source_chip_internal")
+                )
+                FilterChip(
+                    selected = selectedSourceMode == AudioSourceMode.MICROPHONE,
+                    enabled = snapshot.state == RecordingState.IDLE,
+                    onClick = { onSelectAudioSourceMode(AudioSourceMode.MICROPHONE) },
+                    label = { Text(stringResource(R.string.source_microphone)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("source_chip_microphone")
+                )
+            }
+
+            // Full-width Studio Audio Visualizer (Time-Domain RoundBars VN / Spectrum / Stereo, shares PCM source with floating overlay)
             MainWaveformVisualizer(
                 bars = snapshot.waveformBars,
                 leftBars = snapshot.waveformLeftBars,
                 rightBars = snapshot.waveformRightBars,
                 spectrumBars = snapshot.spectrumBars,
+                roundBars = snapshot.roundWaveformBars,
                 visualization = snapshot.visualization,
                 recordingState = snapshot.state,
                 isCaptureActive = snapshot.isCaptureActive,
@@ -505,7 +562,11 @@ private fun CaptureConsoleCard(
                             }.orEmpty()
                             "Session: ${snapshot.captureSessionState.label}$idleHint"
                         } else {
-                            "Enable live preview to monitor internal audio before recording"
+                            if (selectedSourceMode == AudioSourceMode.MICROPHONE) {
+                                stringResource(R.string.preview_hint_mic)
+                            } else {
+                                stringResource(R.string.preview_hint_internal)
+                            }
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -613,7 +674,11 @@ private fun CaptureConsoleCard(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Start Internal Recording",
+                                text = if (selectedSourceMode == AudioSourceMode.MICROPHONE) {
+                                    stringResource(R.string.start_mic_recording)
+                                } else {
+                                    stringResource(R.string.start_internal_recording)
+                                },
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }

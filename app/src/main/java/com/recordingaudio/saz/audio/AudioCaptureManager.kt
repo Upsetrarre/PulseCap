@@ -8,6 +8,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -146,6 +147,71 @@ class AudioCaptureManager(
             "AudioRecord initialized: state=${initStateLabel()}, session=${record.audioSessionId}, " +
                 "rate=${actualSampleRate}Hz, ch=$actualChannelCount, buf=${alignedBufferBytes}B " +
                 "(min=${minBuf}B), usages=[MEDIA,GAME,UNKNOWN], source=AudioPlaybackCapture"
+        )
+        return record
+    }
+
+    /**
+     * Initializes strictly microphone-only PCM capture (never mixes internal playback).
+     */
+    @SuppressLint("MissingPermission")
+    fun initializeMicrophone(preset: AudioQualityPreset): AudioRecord {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            throw SecurityException("RECORD_AUDIO permission is required to record from the microphone.")
+        }
+
+        release()
+
+        val channelMask = if (preset.channels == 1) {
+            AudioFormat.CHANNEL_IN_MONO
+        } else {
+            AudioFormat.CHANNEL_IN_STEREO
+        }
+        val minBufStereo = AudioRecord.getMinBufferSize(
+            preset.sampleRate,
+            channelMask,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        val useMonoFallback = minBufStereo <= 0 && preset.channels > 1
+        val finalChannelMask = if (useMonoFallback) AudioFormat.CHANNEL_IN_MONO else channelMask
+        val finalChannels = if (useMonoFallback) 1 else preset.channels
+        val minBuf = if (useMonoFallback) {
+            AudioRecord.getMinBufferSize(preset.sampleRate, finalChannelMask, AudioFormat.ENCODING_PCM_16BIT)
+        } else {
+            minBufStereo
+        }
+        if (minBuf <= 0) {
+            throw IllegalStateException("Microphone AudioRecord.getMinBufferSize failed (code=$minBuf)")
+        }
+
+        val bytesPerSecond = preset.sampleRate * finalChannels * 2
+        val targetBufferBytes = max(minBuf * 4, bytesPerSecond / 2)
+        val frameSize = finalChannels * 2
+        val alignedBufferBytes = (targetBufferBytes / frameSize) * frameSize
+        configuredBufferBytes = alignedBufferBytes
+
+        val record = AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            preset.sampleRate,
+            finalChannelMask,
+            AudioFormat.ENCODING_PCM_16BIT,
+            alignedBufferBytes
+        )
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            val badState = record.state
+            record.release()
+            throw IllegalStateException("Microphone AudioRecord failed to initialize (state=$badState).")
+        }
+
+        audioRecord = record
+        actualSampleRate = record.sampleRate
+        actualChannelCount = record.channelCount
+        logManager.log(
+            LogSeverity.INFO,
+            "Capture",
+            "Microphone AudioRecord initialized: rate=${actualSampleRate}Hz, ch=$actualChannelCount, buf=${alignedBufferBytes}B, source=MIC"
         )
         return record
     }

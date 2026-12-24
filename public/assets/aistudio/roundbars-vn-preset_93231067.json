@@ -1,0 +1,43 @@
+{
+  "presetName": "RoundBars VN",
+  "version": "1.0",
+  "exportedAt": "2026-12-24",
+  "renderer": {
+    "mode": "mirrored_round_bars",
+    "direction": "right_to_left",
+    "showCard": false,
+    "backgroundColor": "#0D0D10",
+    "barColor": "#FFFFFF",
+    "cornerStyle": "round",
+    "effects": {
+      "blur": false,
+      "shadow": false,
+      "motionTrail": false,
+      "particles": false
+    }
+  },
+  "settings": {
+    "barCount": 72,
+    "sensitivity": 0.9,
+    "barWidthPx": 3.0,
+    "scrollSpeedPtPerFrame": 2,
+    "silenceThreshold": 0.015,
+    "smoothing": 0.6,
+    "showVnCard": false
+  },
+  "labels": {
+    "barCount": "Jumlah Batang",
+    "sensitivity": "Sensitivitas",
+    "barWidthPx": "Tebal Batang",
+    "scrollSpeedPtPerFrame": "Kecepatan Aliran",
+    "silenceThreshold": "Ambang Senyap",
+    "smoothing": "Kehalusan",
+    "showVnCard": "Tampilkan Kartu VN"
+  },
+  "audioEngine": {
+    "sampleSource": "waveform_time_domain_rms",
+    "bufferType": "Float32Array",
+    "scrollMethod": "shift_left_append_right",
+    "idleState": "flat_dots"
+  }
+}

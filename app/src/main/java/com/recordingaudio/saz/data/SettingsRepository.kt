@@ -15,8 +15,10 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.AudioQualityPreset
+import com.recordingaudio.saz.model.AudioSourceMode
 import com.recordingaudio.saz.model.BackgroundTemplate
 import com.recordingaudio.saz.model.BoxColorPreset
+import com.recordingaudio.saz.model.BoxStyleTemplate
 import com.recordingaudio.saz.model.FrequencyUnit
 import com.recordingaudio.saz.model.ScalePreset
 import com.recordingaudio.saz.model.UserSettings
@@ -71,8 +73,19 @@ class SettingsRepository(context: Context) {
         val VIS_COLOR = stringPreferencesKey("vis_color_preset")
         val VIS_BG_OPACITY = floatPreferencesKey("vis_bg_opacity")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val BOX_STYLE_TEMPLATE = stringPreferencesKey("box_style_template")
         val BOX_COLOR_PRESET = stringPreferencesKey("box_color_preset")
         val BOX_BLUR = floatPreferencesKey("box_blur")
+        val USE_CUSTOM_THEME_COLOR = booleanPreferencesKey("use_custom_theme_color")
+        val THEME_HUE = floatPreferencesKey("theme_hue")
+        val THEME_SATURATION = floatPreferencesKey("theme_saturation")
+        val USE_CUSTOM_BOX_COLOR = booleanPreferencesKey("use_custom_box_color")
+        val BOX_HUE = floatPreferencesKey("box_hue")
+        val BOX_SATURATION = floatPreferencesKey("box_saturation")
+        val AUDIO_SOURCE_MODE = stringPreferencesKey("audio_source_mode")
+        val VIS_USE_CUSTOM_COLOR = booleanPreferencesKey("vis_use_custom_color")
+        val VIS_CUSTOM_HUE = floatPreferencesKey("vis_custom_hue")
+        val VIS_CUSTOM_SATURATION = floatPreferencesKey("vis_custom_saturation")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val UPDATE_REPO = stringPreferencesKey("update_repo")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
@@ -98,8 +111,16 @@ class SettingsRepository(context: Context) {
                 backgroundTemplate = effectiveTemplate,
                 customBackgroundPath = validBgPath,
                 backgroundBlurPercent = (prefs[Keys.BACKGROUND_BLUR] ?: 25).coerceIn(0, 100),
+                boxStyleTemplate = enumOrDefault(prefs[Keys.BOX_STYLE_TEMPLATE], BoxStyleTemplate.SMOKED),
                 boxColorPreset = enumOrDefault(prefs[Keys.BOX_COLOR_PRESET], BoxColorPreset.DEFAULT),
                 boxBlur = (prefs[Keys.BOX_BLUR] ?: 0.50f).coerceIn(0.01f, 1.0f),
+                useCustomThemeColor = prefs[Keys.USE_CUSTOM_THEME_COLOR] ?: false,
+                themeHue = (prefs[Keys.THEME_HUE] ?: 199f).coerceIn(0f, 360f),
+                themeSaturation = (prefs[Keys.THEME_SATURATION] ?: 0.77f).coerceIn(0f, 1f),
+                useCustomBoxColor = prefs[Keys.USE_CUSTOM_BOX_COLOR] ?: false,
+                boxHue = (prefs[Keys.BOX_HUE] ?: 220f).coerceIn(0f, 360f),
+                boxSaturation = (prefs[Keys.BOX_SATURATION] ?: 0.38f).coerceIn(0f, 1f),
+                audioSourceMode = enumOrDefault(prefs[Keys.AUDIO_SOURCE_MODE], AudioSourceMode.INTERNAL),
                 language = enumOrDefault(prefs[Keys.APP_LANGUAGE], AppLanguage.SYSTEM),
                 animationPreset = enumOrDefault(prefs[Keys.ANIMATION_PRESET], AnimationPreset.BETTER),
                 audioQualityPreset = enumOrDefault(prefs[Keys.AUDIO_QUALITY], AudioQualityPreset.LOSSLESS),
@@ -140,7 +161,10 @@ class SettingsRepository(context: Context) {
                     waveformThickness = (prefs[Keys.VIS_WAVE_THICKNESS] ?: 1.0f).coerceIn(0.5f, 1.8f),
                     waveformAmplitudeScale = (prefs[Keys.VIS_WAVE_SCALE] ?: 1.0f).coerceIn(0.5f, 2.5f),
                     colorPreset = enumOrDefault(prefs[Keys.VIS_COLOR], VisualizationColorPreset.CYAN_TEAL),
-                    backgroundOpacity = (prefs[Keys.VIS_BG_OPACITY] ?: 0.60f).coerceIn(0.10f, 0.95f)
+                    backgroundOpacity = (prefs[Keys.VIS_BG_OPACITY] ?: 0.60f).coerceIn(0.10f, 0.95f),
+                    useCustomColor = prefs[Keys.VIS_USE_CUSTOM_COLOR] ?: false,
+                    customHue = (prefs[Keys.VIS_CUSTOM_HUE] ?: 195f).coerceIn(0f, 360f),
+                    customSaturation = (prefs[Keys.VIS_CUSTOM_SATURATION] ?: 0.0f).coerceIn(0f, 1f)
                 )
             )
         }
@@ -288,11 +312,18 @@ class SettingsRepository(context: Context) {
             prefs[Keys.VIS_WAVE_SCALE] = vis.waveformAmplitudeScale.coerceIn(0.5f, 2.5f)
             prefs[Keys.VIS_COLOR] = vis.colorPreset.name
             prefs[Keys.VIS_BG_OPACITY] = vis.backgroundOpacity.coerceIn(0.10f, 0.95f)
+            prefs[Keys.VIS_USE_CUSTOM_COLOR] = vis.useCustomColor
+            prefs[Keys.VIS_CUSTOM_HUE] = vis.customHue.coerceIn(0f, 360f)
+            prefs[Keys.VIS_CUSTOM_SATURATION] = vis.customSaturation.coerceIn(0f, 1f)
         }
     }
 
     suspend fun setAppLanguage(language: AppLanguage) {
         context.pulseCapDataStore.edit { it[Keys.APP_LANGUAGE] = language.name }
+    }
+
+    suspend fun setBoxStyleTemplate(template: BoxStyleTemplate) {
+        context.pulseCapDataStore.edit { it[Keys.BOX_STYLE_TEMPLATE] = template.name }
     }
 
     suspend fun setBoxColorPreset(preset: BoxColorPreset) {
@@ -301,6 +332,26 @@ class SettingsRepository(context: Context) {
 
     suspend fun setBoxBlur(blur: Float) {
         context.pulseCapDataStore.edit { it[Keys.BOX_BLUR] = blur.coerceIn(0.01f, 1.0f) }
+    }
+
+    suspend fun setThemeColor(enabled: Boolean, hue: Float, saturation: Float) {
+        context.pulseCapDataStore.edit { prefs ->
+            prefs[Keys.USE_CUSTOM_THEME_COLOR] = enabled
+            prefs[Keys.THEME_HUE] = hue.coerceIn(0f, 360f)
+            prefs[Keys.THEME_SATURATION] = saturation.coerceIn(0f, 1f)
+        }
+    }
+
+    suspend fun setBoxCustomColor(enabled: Boolean, hue: Float, saturation: Float) {
+        context.pulseCapDataStore.edit { prefs ->
+            prefs[Keys.USE_CUSTOM_BOX_COLOR] = enabled
+            prefs[Keys.BOX_HUE] = hue.coerceIn(0f, 360f)
+            prefs[Keys.BOX_SATURATION] = saturation.coerceIn(0f, 1f)
+        }
+    }
+
+    suspend fun setAudioSourceMode(mode: AudioSourceMode) {
+        context.pulseCapDataStore.edit { it[Keys.AUDIO_SOURCE_MODE] = mode.name }
     }
 
     suspend fun setAutoCheckUpdates(enabled: Boolean) {

@@ -108,4 +108,29 @@
     <string name="settings_appearance_pending">Perubahan belum diterapkan — ketuk Selesai</string>
     <string name="settings_appearance_applied">Tampilan diperbarui</string>
     <string name="motion_bg_active_hint">Latar bergerak aktif (mengikuti giroskop/akselerometer perangkat, khusus gambar impor).</string>
+
+    <string name="action_use_image">Gunakan Gambar</string>
+    <string name="action_replace_image">Ganti Gambar</string>
+    <string name="action_import_image">Impor JPG / PNG</string>
+    <string name="action_remove">Hapus</string>
+
+    <string name="settings_theme_hsv_title">Warna Aksen Tema (HSV)</string>
+    <string name="settings_box_template_label">Template Gaya Kotak</string>
+    <string name="box_template_smoked">Smoked</string>
+    <string name="box_template_glass">Glass</string>
+    <string name="box_template_static">Warna Statis</string>
+    <string name="settings_box_hsv_title">Warna Kotak (HSV)</string>
+    <string name="settings_box_static_tone">Kecerahan Warna Statis</string>
+    <string name="vis_custom_hsv_title">Warna Waveform (HSV)</string>
+
+    <string name="source_internal">Audio Internal</string>
+    <string name="source_microphone">Mikrofon</string>
+    <string name="start_internal_recording">Mulai Rekam Internal</string>
+    <string name="start_mic_recording">Mulai Rekam Mikrofon</string>
+    <string name="preview_hint_internal">Aktifkan pratinjau untuk memantau audio internal sebelum merekam</string>
+    <string name="preview_hint_mic">Aktifkan pratinjau untuk memantau input mikrofon sebelum merekam</string>
+
+    <string name="dev_logging_confirm_title">Apakah Anda yakin?</string>
+    <string name="dev_logging_confirm_body">Mengaktifkan mode debugging akan merekam log teknis lokal (maksimal 2 MB) dan dapat menambah pemakaian penyimpanan &amp; baterai. Aktifkan hanya saat melacak masalah.</string>
+    <string name="dev_logging_confirm_yes">Ya, saya paham</string>
 </resources>

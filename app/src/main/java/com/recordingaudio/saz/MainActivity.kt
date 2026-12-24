@@ -65,6 +65,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.recordingaudio.saz.model.AppLanguage
+import com.recordingaudio.saz.model.AudioSourceMode
+import com.recordingaudio.saz.model.BackgroundTemplate
 import com.recordingaudio.saz.model.LogSeverity
 import com.recordingaudio.saz.model.RecordingEntity
 import com.recordingaudio.saz.permissions.PermissionManager
@@ -238,6 +240,7 @@ private fun PulseCapRoot(
                 viewModel.notifyUserActivity()
                 viewModel.syncOverlayIfEnabled()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    settings.audioSourceMode == AudioSourceMode.INTERNAL &&
                     !viewModel.recordingSnapshot.value.isCaptureActive &&
                     !viewModel.hasAttemptedAutoPreview &&
                     !viewModel.userDeclinedProjection &&
@@ -280,14 +283,27 @@ private fun PulseCapRoot(
         )
         if (granted && waitingForRecordAudioThenCapture) {
             waitingForRecordAudioThenCapture = false
-            launchMediaProjectionConsent(startRecordingAfter = pendingStartRecordingAfterConsent)
+            val startRec = pendingStartRecordingAfterConsent
+            if (settings.audioSourceMode == AudioSourceMode.MICROPHONE) {
+                pendingStartRecordingAfterConsent = false
+                viewModel.startMicCapturePreview(
+                    preset = settings.audioQualityPreset,
+                    startRecordingImmediately = startRec
+                )
+            } else {
+                launchMediaProjectionConsent(startRecordingAfter = startRec)
+            }
         } else {
             waitingForRecordAudioThenCapture = false
             pendingStartRecordingAfterConsent = false
             if (!granted) {
                 Toast.makeText(
                     activity,
-                    "Android requires RECORD_AUDIO permission for internal AudioPlaybackCapture.",
+                    if (settings.audioSourceMode == AudioSourceMode.MICROPHONE) {
+                        "RECORD_AUDIO permission is required to record from the microphone."
+                    } else {
+                        "Android requires RECORD_AUDIO permission for internal AudioPlaybackCapture."
+                    },
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -308,6 +324,13 @@ private fun PulseCapRoot(
             if (!viewModel.isRecordAudioGranted()) {
                 waitingForRecordAudioThenCapture = true
                 recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } else if (settings.audioSourceMode == AudioSourceMode.MICROPHONE) {
+                val startRec = pendingStartRecordingAfterConsent
+                pendingStartRecordingAfterConsent = false
+                viewModel.startMicCapturePreview(
+                    preset = settings.audioQualityPreset,
+                    startRecordingImmediately = startRec
+                )
             } else {
                 launchMediaProjectionConsent(startRecordingAfter = pendingStartRecordingAfterConsent)
             }
@@ -315,11 +338,12 @@ private fun PulseCapRoot(
     }
 
     fun requestEnablePreview() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        val isMic = settings.audioSourceMode == AudioSourceMode.MICROPHONE
+        if (!isMic && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             Toast.makeText(activity, "Internal AudioPlaybackCapture requires Android 10+.", Toast.LENGTH_LONG).show()
             return
         }
-        if (snapshot.isCaptureActive) return
+        if (snapshot.isCaptureActive && snapshot.audioSourceMode == settings.audioSourceMode) return
         viewModel.userDeclinedProjection = false
         pendingStartRecordingAfterConsent = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -334,11 +358,19 @@ private fun PulseCapRoot(
             recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
-        launchMediaProjectionConsent(startRecordingAfter = false)
+        if (isMic) {
+            viewModel.startMicCapturePreview(
+                preset = settings.audioQualityPreset,
+                startRecordingImmediately = false
+            )
+        } else {
+            launchMediaProjectionConsent(startRecordingAfter = false)
+        }
     }
 
     fun requestStartCapture() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        val isMic = settings.audioSourceMode == AudioSourceMode.MICROPHONE
+        if (!isMic && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             Toast.makeText(activity, "Internal AudioPlaybackCapture requires Android 10+.", Toast.LENGTH_LONG).show()
             return
         }
@@ -353,8 +385,8 @@ private fun PulseCapRoot(
             Toast.makeText(activity, presetCap.note, Toast.LENGTH_LONG).show()
             return
         }
-        // Reuse existing active capture session without requesting MediaProjection again!
-        if (snapshot.isCaptureActive) {
+        // Reuse existing active capture session ONLY if it matches the selected source mode
+        if (snapshot.isCaptureActive && snapshot.audioSourceMode == settings.audioSourceMode) {
             viewModel.startRecordingWithExistingSession(settings.audioQualityPreset)
             return
         }
@@ -373,7 +405,12 @@ private fun PulseCapRoot(
             recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
-        launchMediaProjectionConsent(startRecordingAfter = true)
+        if (isMic) {
+            pendingStartRecordingAfterConsent = false
+            viewModel.startMicRecording(settings.audioQualityPreset)
+        } else {
+            launchMediaProjectionConsent(startRecordingAfter = true)
+        }
     }
 
     // Zero-permission Android Photo Picker for custom JPG/PNG backdrop
@@ -573,6 +610,7 @@ private fun PulseCapRoot(
                             },
                             onEnableCapturePreview = { requestEnablePreview() },
                             onStopCapturePreview = { viewModel.stopCapturePreview() },
+                            onSelectAudioSourceMode = { viewModel.setAudioSourceMode(it) },
                             updateResult = updateState,
                             onOpenUpdateUrl = { openReleaseUrl(it) },
                             storageInfo = storageInfo,
@@ -620,8 +658,12 @@ private fun PulseCapRoot(
                                 )
                             },
                             onRemoveCustomImage = { viewModel.removeCustomBackground() },
+                            onUseCustomImage = { viewModel.setBackgroundTemplate(BackgroundTemplate.CUSTOM) },
                             onBlurChange = { viewModel.setBackgroundBlur(it) },
+                            onThemeColorChange = { enabled, hue, sat -> viewModel.setThemeColor(enabled, hue, sat) },
                             onSelectBoxColorPreset = { viewModel.setBoxColorPreset(it) },
+                            onSelectBoxStyleTemplate = { viewModel.setBoxStyleTemplate(it) },
+                            onBoxCustomColorChange = { enabled, hue, sat -> viewModel.setBoxCustomColor(enabled, hue, sat) },
                             onBoxBlurChange = { viewModel.setBoxBlur(it) },
                             onSelectAnimation = { viewModel.setAnimationPreset(it) },
                             onToggleLowPerfVisualizer = { viewModel.setLowPerformanceVisualizer(it) },

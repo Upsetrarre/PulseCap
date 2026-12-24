@@ -217,6 +217,17 @@ enum class AppLanguage(val label: String, val languageTag: String) {
     INDONESIAN("Bahasa Indonesia", "id")
 }
 
+enum class AudioSourceMode(val label: String, val shortLabel: String) {
+    INTERNAL("Internal Audio", "Internal"),
+    MICROPHONE("Microphone", "Mic")
+}
+
+enum class BoxStyleTemplate(val label: String) {
+    SMOKED("Smoked"),
+    GLASS("Glass"),
+    STATIC("Static Color")
+}
+
 enum class BoxColorPreset(val label: String, val colorHex: Long, val isLight: Boolean) {
     DEFAULT("Theme Default", 0xFF2F3544, false),
     SLATE("Slate", 0xFF253042, false),
@@ -252,7 +263,10 @@ data class VisualizationSettings(
     val waveformThickness: Float = 1.0f,
     val waveformAmplitudeScale: Float = 1.0f,
     val colorPreset: VisualizationColorPreset = VisualizationColorPreset.CYAN_TEAL,
-    val backgroundOpacity: Float = 0.60f
+    val backgroundOpacity: Float = 0.60f,
+    val useCustomColor: Boolean = false,
+    val customHue: Float = 195f,
+    val customSaturation: Float = 0.0f
 ) {
     companion object {
         const val MIN_WINDOW_MS = 200
@@ -331,8 +345,16 @@ data class UserSettings(
     val backgroundTemplate: BackgroundTemplate = BackgroundTemplate.CLEAN,
     val customBackgroundPath: String? = null,
     val backgroundBlurPercent: Int = 25,
+    val boxStyleTemplate: BoxStyleTemplate = BoxStyleTemplate.SMOKED,
     val boxColorPreset: BoxColorPreset = BoxColorPreset.DEFAULT,
     val boxBlur: Float = 0.50f,
+    val useCustomThemeColor: Boolean = false,
+    val themeHue: Float = 199f,
+    val themeSaturation: Float = 0.77f,
+    val useCustomBoxColor: Boolean = false,
+    val boxHue: Float = 220f,
+    val boxSaturation: Float = 0.38f,
+    val audioSourceMode: AudioSourceMode = AudioSourceMode.INTERNAL,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val animationPreset: AnimationPreset = AnimationPreset.BETTER,
     val audioQualityPreset: AudioQualityPreset = AudioQualityPreset.LOSSLESS,
@@ -392,9 +414,11 @@ data class RecordingSnapshot(
     val currentFileName: String? = null,
     val amplitude: Float = 0f,
     val waveformBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
+    val roundWaveformBars: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
     val waveformLeftBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
     val waveformRightBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
     val spectrumBars: List<Float> = List(SPECTRUM_BAR_COUNT) { 0f },
+    val audioSourceMode: AudioSourceMode = AudioSourceMode.INTERNAL,
     val isSilentWarning: Boolean = false,
     val lastError: String? = null,
     val lastSavedRecordingName: String? = null,
@@ -415,6 +439,7 @@ data class RecordingSnapshot(
 
     companion object {
         const val WAVEFORM_BAR_COUNT = 28
+        const val VN_WAVEFORM_BAR_COUNT = 72
         const val SPECTRUM_BAR_COUNT = 32
     }
 }

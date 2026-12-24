@@ -284,13 +284,20 @@ fun AudioVisualizationSettingsCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 VisualizationColorPreset.entries.forEach { preset ->
-                    val selected = visualization.colorPreset == preset
+                    val selected = !visualization.useCustomColor && visualization.colorPreset == preset
                     val swatchColor = Color(preset.primaryHex)
                     Box(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(CircleShape)
-                            .clickable { onUpdate(visualization.copy(colorPreset = preset)) }
+                            .clickable {
+                                onUpdate(
+                                    visualization.copy(
+                                        colorPreset = preset,
+                                        useCustomColor = false
+                                    )
+                                )
+                            }
                             .testTag("vis_color_${preset.name.lowercase()}"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -310,6 +317,27 @@ fun AudioVisualizationSettingsCard(
                     }
                 }
             }
+
+            ColorSpectrumSection(
+                title = stringResource(R.string.vis_custom_hsv_title),
+                enabled = visualization.useCustomColor,
+                hue = visualization.customHue,
+                saturation = visualization.customSaturation,
+                previewValue = 0.98f,
+                testTagPrefix = "waveform",
+                onToggleEnabled = { enabled ->
+                    onUpdate(visualization.copy(useCustomColor = enabled))
+                },
+                onColorChange = { hue, sat ->
+                    onUpdate(
+                        visualization.copy(
+                            useCustomColor = true,
+                            customHue = hue,
+                            customSaturation = sat
+                        )
+                    )
+                }
+            )
         }
     }
 }

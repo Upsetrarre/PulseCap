@@ -15,7 +15,47 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.recordingaudio.saz.model.BackgroundTemplate
 import com.recordingaudio.saz.model.BoxColorPreset
+import com.recordingaudio.saz.model.BoxStyleTemplate
 import com.recordingaudio.saz.model.UserSettings
+import kotlin.math.abs
+
+@Immutable
+data class BoxStyleState(
+    val template: BoxStyleTemplate = BoxStyleTemplate.SMOKED,
+    val useCustomBoxColor: Boolean = false,
+    val boxHue: Float = 220f,
+    val boxSaturation: Float = 0.38f,
+    val isLightPreset: Boolean = false
+)
+
+val LocalBoxStyleState = staticCompositionLocalOf { BoxStyleState() }
+
+/** Pure HSV (hue 0..360, saturation 0..1, value 0..1) to Compose Color without Android runtime dependency. */
+fun hsvToColor(hue: Float, saturation: Float, value: Float, alpha: Float = 1f): Color {
+    val h = ((hue % 360f) + 360f) % 360f
+    val s = saturation.coerceIn(0f, 1f)
+    val v = value.coerceIn(0f, 1f)
+    val c = v * s
+    val x = c * (1f - abs((h / 60f) % 2f - 1f))
+    val m = v - c
+    val (r1, g1, b1) = when {
+        h < 60f -> Triple(c, x, 0f)
+        h < 120f -> Triple(x, c, 0f)
+        h < 180f -> Triple(0f, c, x)
+        h < 240f -> Triple(0f, x, c)
+        h < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    return Color(
+        red = (r1 + m).coerceIn(0f, 1f),
+        green = (g1 + m).coerceIn(0f, 1f),
+        blue = (b1 + m).coerceIn(0f, 1f),
+        alpha = alpha.coerceIn(0f, 1f)
+    )
+}
+
+fun relativeLuminance(color: Color): Float =
+    0.2126f * color.red + 0.7152f * color.green + 0.0722f * color.blue
 
 @Immutable
 data class AppScaling(
@@ -46,24 +86,58 @@ fun resolveBoxSurface(
     baseOutline: Color,
     preset: BoxColorPreset,
     brightness: Float,
-    isCustomBackground: Boolean
+    isCustomBackground: Boolean,
+    template: BoxStyleTemplate = BoxStyleTemplate.SMOKED,
+    useCustomBoxColor: Boolean = false,
+    boxHue: Float = 220f,
+    boxSaturation: Float = 0.38f
 ): BoxSurfacePalette {
     val b = brightness.coerceIn(MIN_BOX_BRIGHTNESS, MAX_BOX_BRIGHTNESS)
-    val surfaceAlpha = if (isCustomBackground) (0.12f + b * 0.82f).coerceIn(0.12f, 0.94f) else 1f
+    val baseAlpha = when (template) {
+        BoxStyleTemplate.STATIC -> 1.0f
+        BoxStyleTemplate.GLASS -> if (isCustomBackground) (0.14f + b * 0.28f) else (0.20f + b * 0.26f)
+        BoxStyleTemplate.SMOKED -> if (isCustomBackground) (0.24f + b * 0.54f) else (0.45f + b * 0.35f)
+    }.coerceIn(0.12f, 1.0f)
+
+    if (useCustomBoxColor) {
+        val raw = hsvToColor(boxHue, boxSaturation, if (template == BoxStyleTemplate.GLASS) 0.42f else 0.20f)
+        val adjusted = when (template) {
+            BoxStyleTemplate.STATIC -> hsvToColor(boxHue, boxSaturation, (0.10f + b * 0.24f).coerceIn(0.08f, 0.45f))
+            else -> raw
+        }
+        val light = relativeLuminance(adjusted) > 0.52f
+        val adjustedHigh = if (light) lerp(adjusted, Color.Black, 0.08f) else lerp(adjusted, Color.White, 0.12f)
+        return BoxSurfacePalette(
+            surface = adjusted.copy(alpha = baseAlpha),
+            surfaceVariant = adjustedHigh.copy(alpha = (baseAlpha + 0.06f).coerceAtMost(1f)),
+            onSurface = if (light) OnLightPrimary else OnDarkPrimary,
+            onSurfaceVariant = if (light) OnLightSecondary else OnDarkSecondary,
+            outlineVariant = if (template == BoxStyleTemplate.GLASS) Color(0x47FFFFFF) else Color(0x2EFFFFFF)
+        )
+    }
+
     if (preset == BoxColorPreset.DEFAULT) {
-        val smokedBase = Color(0xFF0F141E)
-        val smokedHigh = Color(0xFF171E2C)
-        val smokedAlpha = if (isCustomBackground) {
-            (0.22f + b * 0.56f).coerceIn(0.22f, 0.78f)
+        val smokedBase = when (template) {
+            BoxStyleTemplate.GLASS -> Color(0xFFEAF2FF)
+            BoxStyleTemplate.STATIC -> Color(0xFF161B26)
+            BoxStyleTemplate.SMOKED -> Color(0xFF0F141E)
+        }
+        val smokedHigh = when (template) {
+            BoxStyleTemplate.GLASS -> Color(0xFFFFFFFF)
+            BoxStyleTemplate.STATIC -> Color(0xFF212838)
+            BoxStyleTemplate.SMOKED -> Color(0xFF171E2C)
+        }
+        val alpha = if (template == BoxStyleTemplate.GLASS) {
+            (0.12f + b * 0.14f).coerceIn(0.10f, 0.28f)
         } else {
-            (0.45f + b * 0.35f).coerceIn(0.45f, 0.82f)
+            baseAlpha
         }
         return BoxSurfacePalette(
-            surface = smokedBase.copy(alpha = smokedAlpha),
-            surfaceVariant = smokedHigh.copy(alpha = (smokedAlpha + 0.08f).coerceAtMost(0.92f)),
+            surface = smokedBase.copy(alpha = alpha),
+            surfaceVariant = smokedHigh.copy(alpha = (alpha + 0.06f).coerceAtMost(1f)),
             onSurface = OnDarkPrimary,
             onSurfaceVariant = OnDarkSecondary,
-            outlineVariant = Color(0x2EFFFFFF)
+            outlineVariant = if (template == BoxStyleTemplate.GLASS) Color(0x4DFFFFFF) else Color(0x2EFFFFFF)
         )
     }
 
@@ -80,11 +154,11 @@ fun resolveBoxSurface(
     val adjustedHigh = if (preset.isLight) lerp(adjusted, Color.Black, 0.08f) else lerp(adjusted, Color.White, 0.10f)
     val outline = if (preset.isLight) Color(0xFFCBD5E1) else lerp(adjusted, Color.White, if (b < 0.25f) 0.28f else 0.20f)
     return BoxSurfacePalette(
-        surface = adjusted.copy(alpha = surfaceAlpha),
-        surfaceVariant = adjustedHigh.copy(alpha = (surfaceAlpha + 0.04f).coerceAtMost(1f)),
+        surface = adjusted.copy(alpha = baseAlpha),
+        surfaceVariant = adjustedHigh.copy(alpha = (baseAlpha + 0.04f).coerceAtMost(1f)),
         onSurface = if (preset.isLight) OnLightPrimary else OnDarkPrimary,
         onSurfaceVariant = if (preset.isLight) OnLightSecondary else OnDarkSecondary,
-        outlineVariant = outline
+        outlineVariant = if (template == BoxStyleTemplate.GLASS) Color(0x47FFFFFF) else outline
     )
 }
 
@@ -206,15 +280,52 @@ fun PulseCapTheme(
         baseOutline = baseScheme.outlineVariant,
         preset = settings.boxColorPreset,
         brightness = settings.boxBlur,
-        isCustomBackground = isCustom
+        isCustomBackground = isCustom,
+        template = settings.boxStyleTemplate,
+        useCustomBoxColor = settings.useCustomBoxColor,
+        boxHue = settings.boxHue,
+        boxSaturation = settings.boxSaturation
     )
 
+    val customAccent = if (settings.useCustomThemeColor) {
+        hsvToColor(settings.themeHue, settings.themeSaturation, if (settings.backgroundTemplate.isLight) 0.72f else 0.96f)
+    } else {
+        baseScheme.primary
+    }
+    val customOnPrimary = if (settings.useCustomThemeColor) {
+        if (relativeLuminance(customAccent) > 0.50f) Color(0xFF0A1220) else Color.White
+    } else {
+        baseScheme.onPrimary
+    }
+    val customContainer = if (settings.useCustomThemeColor) {
+        hsvToColor(settings.themeHue, (settings.themeSaturation * 0.8f).coerceIn(0f, 1f), if (settings.backgroundTemplate.isLight) 0.92f else 0.28f)
+    } else {
+        baseScheme.primaryContainer
+    }
+    val customOnContainer = if (settings.useCustomThemeColor) {
+        if (relativeLuminance(customContainer) > 0.50f) Color(0xFF0A1220) else Color.White
+    } else {
+        baseScheme.onPrimaryContainer
+    }
+
     val colorScheme = baseScheme.copy(
+        primary = customAccent,
+        onPrimary = customOnPrimary,
+        primaryContainer = customContainer,
+        onPrimaryContainer = customOnContainer,
         surface = boxPalette.surface,
         surfaceVariant = boxPalette.surfaceVariant,
         onSurface = boxPalette.onSurface,
         onSurfaceVariant = boxPalette.onSurfaceVariant,
         outlineVariant = boxPalette.outlineVariant
+    )
+
+    val boxStyleState = BoxStyleState(
+        template = settings.boxStyleTemplate,
+        useCustomBoxColor = settings.useCustomBoxColor,
+        boxHue = settings.boxHue,
+        boxSaturation = settings.boxSaturation,
+        isLightPreset = !settings.useCustomBoxColor && settings.boxColorPreset.isLight
     )
 
     val scaling = AppScaling(
@@ -224,7 +335,10 @@ fun PulseCapTheme(
         uiElementScale = settings.uiElementScale.coerceIn(0.70f, 1.40f)
     )
 
-    CompositionLocalProvider(LocalAppScaling provides scaling) {
+    CompositionLocalProvider(
+        LocalAppScaling provides scaling,
+        LocalBoxStyleState provides boxStyleState
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = buildPulseCapTypography(scaling.fontScale),

@@ -18,6 +18,7 @@ import com.recordingaudio.saz.audio.AudioSignalAnalyzer
 import com.recordingaudio.saz.audio.AudioStreamEncoder
 import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.AudioQualityPreset
+import com.recordingaudio.saz.model.AudioSourceMode
 import com.recordingaudio.saz.model.CaptureDiagnostics
 import com.recordingaudio.saz.model.CaptureSessionState
 import com.recordingaudio.saz.model.CaptureSignalState
@@ -95,6 +96,7 @@ class AudioRecordingService : Service() {
     private val isRecordingFeedingEncoder = AtomicBoolean(false)
 
     private var activePreset: AudioQualityPreset = AudioQualityPreset.LOSSLESS
+    @Volatile private var activeSourceMode: AudioSourceMode = AudioSourceMode.INTERNAL
     private var accumulatedDurationMs: Long = 0L
     private var segmentStartMs: Long = 0L
     private var silentFrameStreak: Int = 0
@@ -126,7 +128,8 @@ class AudioRecordingService : Service() {
     @Volatile private var isServiceDestroyed: Boolean = false
 
     private val hasLiveCaptureSession: Boolean
-        get() = mediaProjection != null && app.captureManager.isInitialized && captureThread?.isAlive == true
+        get() = app.captureManager.isInitialized && captureThread?.isAlive == true &&
+            (activeSourceMode == AudioSourceMode.MICROPHONE || mediaProjection != null)
 
     override fun onCreate() {
         super.onCreate()
@@ -167,20 +170,26 @@ class AudioRecordingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: return START_NOT_STICKY
+        val requestedSource = parseSourceMode(intent.getStringExtra(EXTRA_SOURCE_MODE))
         val hasValidConsent = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) == Activity.RESULT_OK &&
             extractDataIntent(intent) != null
-        val needsForegroundNow = (action == ACTION_START_CAPTURE || action == ACTION_START) &&
+        val isMicStart = action == ACTION_START_MIC_CAPTURE ||
+            (action == ACTION_START && requestedSource == AudioSourceMode.MICROPHONE)
+        val needsForegroundNow = ((action == ACTION_START_CAPTURE || action == ACTION_START) &&
             !hasLiveCaptureSession &&
             !_snapshot.value.isCaptureActive &&
-            hasValidConsent
+            (hasValidConsent || isMicStart)) ||
+            (isMicStart && !hasLiveCaptureSession && !_snapshot.value.isCaptureActive)
 
-        // Critical Android 12–16 fix: promote synchronously inside onStartCommand() only when consent is valid
+        // Critical Android 12–16 fix: promote synchronously inside onStartCommand() with matching FGS type
         if (needsForegroundNow) {
             val presetName = intent.getStringExtra(EXTRA_PRESET)
             val preset = parsePreset(presetName)
+            val fgsSource = if (isMicStart) AudioSourceMode.MICROPHONE else AudioSourceMode.INTERNAL
             val previewSnap = _snapshot.value.copy(
                 state = if (action == ACTION_START) RecordingState.STARTING else RecordingState.IDLE,
                 activePreset = preset,
+                audioSourceMode = fgsSource,
                 activeFormatLabel = "${preset.codecLabel} · ${preset.compressionTag}",
                 isCaptureActive = false,
                 isOverlayVisible = floatingControls?.isShowing == true,
@@ -190,7 +199,7 @@ class AudioRecordingService : Service() {
                     signalState = CaptureSignalState.NO_DATA
                 )
             )
-            promoteToForeground(previewSnap)
+            promoteToForeground(previewSnap, fgsSource)
             acquireWakeLock()
         }
         handleAction(action, intent)
@@ -199,6 +208,11 @@ class AudioRecordingService : Service() {
 
     private fun handleAction(action: String, intent: Intent?) {
         when (action) {
+            ACTION_START_MIC_CAPTURE -> {
+                val startRec = intent?.getBooleanExtra(EXTRA_START_RECORDING_AFTER, false) ?: false
+                val preset = parsePreset(intent?.getStringExtra(EXTRA_PRESET))
+                startMicrophoneCaptureSession(preset, startRecordingImmediately = startRec)
+            }
             ACTION_START_CAPTURE -> {
                 val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                     ?: Activity.RESULT_CANCELED
@@ -212,8 +226,14 @@ class AudioRecordingService : Service() {
                     ?: Activity.RESULT_CANCELED
                 val dataIntent = extractDataIntent(intent)
                 val presetOverride = parsePresetOrNull(intent?.getStringExtra(EXTRA_PRESET))
-                if (hasLiveCaptureSession) {
+                val source = parseSourceMode(intent?.getStringExtra(EXTRA_SOURCE_MODE))
+                if (hasLiveCaptureSession && activeSourceMode == source) {
                     startEncoderOnActiveCapture(presetOverride)
+                } else if (source == AudioSourceMode.MICROPHONE) {
+                    startMicrophoneCaptureSession(
+                        presetOverride ?: _snapshot.value.activePreset,
+                        startRecordingImmediately = true
+                    )
                 } else {
                     startCaptureSession(
                         resultCode,
@@ -396,6 +416,7 @@ class AudioRecordingService : Service() {
                     projection.registerCallback(callback, mainHandler)
                     mediaProjection = projection
                     projectionCallback = callback
+                    activeSourceMode = AudioSourceMode.INTERNAL
                     app.logManager.log(LogSeverity.INFO, "Projection", "MediaProjection acquired & callback registered")
 
                     app.captureManager.initialize(projection, preset)
@@ -486,6 +507,128 @@ class AudioRecordingService : Service() {
                             diagnostics = it.diagnostics.copy(
                                 audioRecordInitState = app.captureManager.initStateLabel(),
                                 audioRecordRecordingState = app.captureManager.recordingStateLabel(),
+                                signalState = CaptureSignalState.CAPTURE_ERROR,
+                                lastError = lastErrorMessage,
+                                lastErrorTimestampMs = lastErrorTsMs
+                            )
+                        )
+                    }
+                    stopForegroundSafely()
+                    mainHandler.post { floatingControls?.update(_snapshot.value) }
+                    stopSelfIfCompletelyIdle()
+                }
+            }
+        }
+    }
+
+    private fun startMicrophoneCaptureSession(
+        preset: AudioQualityPreset,
+        startRecordingImmediately: Boolean
+    ) {
+        serviceScope.launch {
+            transitionMutex.withLock {
+                if (hasLiveCaptureSession && activeSourceMode == AudioSourceMode.MICROPHONE) {
+                    if (startRecordingImmediately && _snapshot.value.state == RecordingState.IDLE) {
+                        beginEncoderLocked(preset)
+                    }
+                    return@withLock
+                }
+                if (hasLiveCaptureSession && activeSourceMode != AudioSourceMode.MICROPHONE) {
+                    if (_snapshot.value.state != RecordingState.IDLE) {
+                        finalizeRecordingLocked("Switching source to Microphone", keepCaptureAlive = false)
+                    } else {
+                        tearDownCaptureSessionLocked("Switching source to Microphone")
+                    }
+                }
+
+                activePreset = preset
+                activeSourceMode = AudioSourceMode.MICROPHONE
+                captureStopRequested.set(false)
+                idleTimeoutTriggered.set(false)
+                isRecordingPaused.set(false)
+                isRecordingFeedingEncoder.set(false)
+                silentFrameStreak = 0
+                totalPcmSamples.set(0L)
+                totalCapturedBytes.set(0L)
+                zeroFilledBuffers.set(0L)
+                nonSilentBuffers.set(0L)
+                droppedEncoderChunks.set(0L)
+                latestEncInputBytes = 0L
+                latestEncOutputBytes = 0L
+                lastDataReceivedMs = System.currentTimeMillis()
+                lastActivityMs = System.currentTimeMillis()
+                lastAudioSignalMs = 0L
+                lastErrorMessage = null
+                lastErrorTsMs = null
+
+                val settings = app.settingsRepository.getCurrent()
+                waveformIntervalMs = settings.animationPreset.waveformIntervalMs
+                lowPerfVisualizer = settings.lowPerformanceVisualizer
+
+                try {
+                    app.captureManager.initializeMicrophone(preset)
+                    app.captureManager.start()
+
+                    val vis = settings.visualization
+                    activeVisualization = vis
+                    val actualSr = app.captureManager.actualSampleRate
+                    val actualCh = app.captureManager.actualChannelCount
+                    val pcmAnalyzer = AudioSignalAnalyzer(
+                        sampleRate = actualSr,
+                        channels = actualCh,
+                        barCount = vis.spectrumBarCount,
+                        fftSize = vis.fftSize,
+                        waveformBarCount = RecordingSnapshot.WAVEFORM_BAR_COUNT,
+                        minFreqHz = vis.freqMinHz,
+                        maxFreqHz = vis.freqMaxHz,
+                        smoothing = vis.spectrumSmoothing,
+                        scrollDirection = vis.scrollDirection,
+                        windowDurationMs = vis.waveformWindowMs
+                    )
+                    analyzer = pcmAnalyzer
+
+                    val previewSnap = _snapshot.updateAndGetCompat { prev ->
+                        prev.copy(
+                            state = RecordingState.IDLE,
+                            durationMs = 0L,
+                            activePreset = preset,
+                            audioSourceMode = AudioSourceMode.MICROPHONE,
+                            activeFormatLabel = "${preset.codecLabel} · Mic",
+                            isCaptureActive = true,
+                            captureSessionState = CaptureSessionState.WAITING_SIGNAL,
+                            idleRemainingSec = (CaptureSessionState.DEFAULT_IDLE_TIMEOUT_MS / 1000L).toInt(),
+                            isFloatingWaveformVisible = settings.floatingWaveformVisible,
+                            animationPreset = settings.animationPreset,
+                            visualization = vis,
+                            lastError = null,
+                            diagnostics = CaptureDiagnostics(
+                                audioRecordInitState = app.captureManager.initStateLabel(),
+                                audioRecordRecordingState = app.captureManager.recordingStateLabel(),
+                                sampleRate = actualSr,
+                                channelCount = actualCh,
+                                pcmFormat = "PCM_16BIT",
+                                bufferSizeBytes = app.captureManager.configuredBufferBytes,
+                                signalState = CaptureSignalState.NO_DATA
+                            )
+                        )
+                    }
+                    app.notificationManager.update(previewSnap)
+                    startCaptureLoop(pcmAnalyzer, actualCh)
+                    app.logManager.log(LogSeverity.INFO, "Capture", "Microphone-only capture ACTIVE (${actualSr}Hz/${actualCh}ch)")
+                    if (startRecordingImmediately) {
+                        beginEncoderLocked(preset)
+                    }
+                } catch (e: Exception) {
+                    recordCaptureError("Service", "Start microphone capture failed", e)
+                    cleanupAllResources(abortEncoder = true)
+                    _snapshot.update {
+                        it.copy(
+                            state = RecordingState.IDLE,
+                            durationMs = 0L,
+                            isCaptureActive = false,
+                            audioSourceMode = AudioSourceMode.MICROPHONE,
+                            lastError = e.message ?: "Failed to initialize microphone capture.",
+                            diagnostics = it.diagnostics.copy(
                                 signalState = CaptureSignalState.CAPTURE_ERROR,
                                 lastError = lastErrorMessage,
                                 lastErrorTimestampMs = lastErrorTsMs
@@ -744,14 +887,21 @@ class AudioRecordingService : Service() {
                     } else {
                         null
                     }
+                    val roundList = if (lowPerfVisualizer) {
+                        List(RecordingSnapshot.VN_WAVEFORM_BAR_COUNT) { 0f }
+                    } else {
+                        analysis.roundBars.toList()
+                    }
                     _snapshot.update { prev ->
                         prev.copy(
                             amplitude = analysis.rms,
                             waveformBars = waveBars,
+                            roundWaveformBars = roundList,
                             waveformLeftBars = leftBars,
                             waveformRightBars = rightBars,
                             spectrumBars = bars,
                             visualization = activeVisualization,
+                            audioSourceMode = activeSourceMode,
                             isCaptureActive = true,
                             captureSessionState = sessionState,
                             idleRemainingSec = remainingSec,
@@ -1025,13 +1175,14 @@ class AudioRecordingService : Service() {
         app.notificationManager.update(stopping)
         mainHandler.post { floatingControls?.update(stopping) }
 
-        // Wait briefly for encoderThread to finish any in-flight chunk before detaching activeEncoder
+        // Wait deterministically for encoderThread to drain all queued chunks BEFORE detaching
         val latch = java.util.concurrent.CountDownLatch(1)
         encoderFlushLatch = latch
         val markerQueued = encoderQueue.offer(PcmChunk(ShortArray(0), -2))
+        var flushedInOrder = false
         if (markerQueued && encoderThread?.isAlive == true) {
             withContext(Dispatchers.IO) {
-                runCatching { latch.await(250L, TimeUnit.MILLISECONDS) }
+                flushedInOrder = runCatching { latch.await(1500L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
             }
         }
         encoderFlushLatch = null
@@ -1045,8 +1196,8 @@ class AudioRecordingService : Service() {
             tempFile = null
         }
 
-        // Flush any remaining queued PCM chunks to the detached encoder BEFORE finalizing
-        if (detachedEncoder != null) {
+        // Only drain leftover chunks if the worker thread was absent or timed out (prevents out-of-order writes)
+        if (detachedEncoder != null && !flushedInOrder) {
             withContext(Dispatchers.IO) {
                 while (true) {
                     val pending = encoderQueue.poll() ?: break
@@ -1262,13 +1413,21 @@ class AudioRecordingService : Service() {
         }
     }
 
-    private fun promoteToForeground(snapshot: RecordingSnapshot) {
+    private fun promoteToForeground(
+        snapshot: RecordingSnapshot,
+        sourceMode: AudioSourceMode = AudioSourceMode.INTERNAL
+    ) {
         val notification = app.notificationManager.buildNotification(snapshot)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val fgsType = if (sourceMode == AudioSourceMode.MICROPHONE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            }
             startForeground(
                 RecordingNotificationManager.NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                fgsType
             )
         } else {
             startForeground(RecordingNotificationManager.NOTIFICATION_ID, notification)
@@ -1347,6 +1506,11 @@ class AudioRecordingService : Service() {
         return parsePresetOrNull(name) ?: _snapshot.value.activePreset
     }
 
+    private fun parseSourceMode(name: String?): AudioSourceMode {
+        if (name.isNullOrBlank()) return AudioSourceMode.INTERNAL
+        return runCatching { AudioSourceMode.valueOf(name) }.getOrDefault(AudioSourceMode.INTERNAL)
+    }
+
     private fun extractDataIntent(intent: Intent?): Intent? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent?.getParcelableExtra(EXTRA_DATA_INTENT, Intent::class.java)
@@ -1409,6 +1573,7 @@ class AudioRecordingService : Service() {
 
     companion object {
         const val ACTION_START_CAPTURE = "com.recordingaudio.saz.action.START_CAPTURE_PREVIEW"
+        const val ACTION_START_MIC_CAPTURE = "com.recordingaudio.saz.action.START_MIC_CAPTURE_PREVIEW"
         const val ACTION_STOP_CAPTURE = "com.recordingaudio.saz.action.STOP_CAPTURE_PREVIEW"
         const val ACTION_START = "com.recordingaudio.saz.action.START_RECORDING"
         const val ACTION_PAUSE = "com.recordingaudio.saz.action.PAUSE_RECORDING"
@@ -1425,6 +1590,7 @@ class AudioRecordingService : Service() {
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_DATA_INTENT = "extra_data_intent"
         const val EXTRA_PRESET = "extra_preset"
+        const val EXTRA_SOURCE_MODE = "extra_source_mode"
         const val EXTRA_START_RECORDING_AFTER = "extra_start_recording_after"
         const val EXTRA_INTERVAL_MS = "extra_interval_ms"
         const val EXTRA_LOW_PERF = "extra_low_perf"

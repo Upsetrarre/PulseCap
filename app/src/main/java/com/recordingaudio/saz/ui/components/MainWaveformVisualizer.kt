@@ -42,6 +42,7 @@ import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.ui.theme.SignalAmber
 import com.recordingaudio.saz.ui.theme.SignalCoral
 import com.recordingaudio.saz.ui.theme.StatusEmerald
+import com.recordingaudio.saz.ui.theme.hsvToColor
 import java.util.Locale
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -70,10 +71,23 @@ fun MainWaveformVisualizer(
     isFloatingWaveformVisible: Boolean,
     onToggleFloatingWaveform: (() -> Unit)? = null,
     height: Dp = MainWaveformDefaults.DEFAULT_HEIGHT,
+    roundBars: List<Float> = emptyList(),
     modifier: Modifier = Modifier
 ) {
-    val primaryColor = Color(visualization.colorPreset.primaryHex)
-    val secondaryColor = Color(visualization.colorPreset.secondaryHex)
+    val primaryColor = if (visualization.useCustomColor) {
+        hsvToColor(visualization.customHue, visualization.customSaturation, 0.98f)
+    } else if (visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM) {
+        Color.White
+    } else {
+        Color(visualization.colorPreset.primaryHex)
+    }
+    val secondaryColor = if (visualization.useCustomColor) {
+        hsvToColor((visualization.customHue + 28f) % 360f, (visualization.customSaturation * 0.92f).coerceIn(0f, 1f), 0.95f)
+    } else if (visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM) {
+        Color.White
+    } else {
+        Color(visualization.colorPreset.secondaryHex)
+    }
 
     val signalColor = when {
         !isCaptureActive && recordingState == RecordingState.IDLE -> MaterialTheme.colorScheme.outline
@@ -216,37 +230,53 @@ fun MainWaveformVisualizer(
             ) {
                 when (visualization.mode) {
                     VisualizationMode.TIME_DOMAIN_WAVEFORM -> {
+                        // RoundBars VN preset: 72 mirrored round bars, flat_dots idle state, right-to-left scrolling
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(effectiveHeight)
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
                         ) {
                             val cy = size.height / 2f
-                            drawLine(guideLineColor, Offset(0f, size.height * 0.25f), Offset(size.width, size.height * 0.25f), 1f)
-                            drawLine(guideLineColor, Offset(0f, size.height * 0.75f), Offset(size.width, size.height * 0.75f), 1f)
-                            drawLine(centerLineColor, Offset(0f, cy), Offset(size.width, cy), 2.5f, StrokeCap.Round)
-
-                            if (!showLiveSignal || bars.isEmpty()) return@Canvas
-
-                            val count = bars.size
+                            val sourceBars = if (roundBars.isNotEmpty()) roundBars else bars
+                            val count = if (sourceBars.isNotEmpty()) sourceBars.size else 72
                             val slotW = size.width / count.toFloat()
-                            val barWidth = (slotW * 0.62f * thickness).coerceIn(2.5f, (slotW * 0.92f).coerceAtLeast(2.5f))
-                            val maxBarHeight = size.height * 0.94f
-                            val minBarHeight = 4.dp.toPx()
-                            val brush = Brush.verticalGradient(listOf(primaryColor, secondaryColor, primaryColor), 0f, size.height)
+                            val barWidth = (3.dp.toPx() * thickness).coerceIn(2f, (slotW * 0.82f).coerceAtLeast(2f))
+                            val dotRadius = (barWidth * 0.52f).coerceIn(1.5f, 4.5f)
+                            val maxBarHeight = size.height * 0.92f
+                            val dotColor = if (isCaptureActive) {
+                                primaryColor.copy(alpha = 0.82f)
+                            } else {
+                                primaryColor.copy(alpha = 0.34f)
+                            }
+                            val brush = if (visualization.useCustomColor) {
+                                Brush.verticalGradient(listOf(primaryColor, secondaryColor, primaryColor), 0f, size.height)
+                            } else {
+                                Brush.verticalGradient(listOf(primaryColor, primaryColor), 0f, size.height)
+                            }
 
                             for (i in 0 until count) {
-                                val amp = (bars[i] * gain).coerceIn(0f, 1f)
-                                if (amp <= 0.008f) continue
-                                val barH = (amp * maxBarHeight).coerceAtLeast(minBarHeight)
-                                val x = i * slotW + (slotW - barWidth) / 2f
-                                drawRoundRect(
-                                    brush = brush,
-                                    topLeft = Offset(x, cy - barH / 2f),
-                                    size = Size(barWidth, barH),
-                                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
-                                )
+                                val rawAmp = if (showLiveSignal && i < sourceBars.size) {
+                                    (sourceBars[i] * gain).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                val cx = i * slotW + slotW / 2f
+                                if (rawAmp <= 0.002f) {
+                                    drawCircle(
+                                        color = dotColor,
+                                        radius = dotRadius,
+                                        center = Offset(cx, cy)
+                                    )
+                                } else {
+                                    val barH = (rawAmp * maxBarHeight).coerceAtLeast(barWidth)
+                                    drawRoundRect(
+                                        brush = brush,
+                                        topLeft = Offset(cx - barWidth / 2f, cy - barH / 2f),
+                                        size = Size(barWidth, barH),
+                                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                    )
+                                }
                             }
                         }
                     }

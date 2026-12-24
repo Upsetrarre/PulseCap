@@ -73,13 +73,16 @@ import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.BackgroundTemplate
 import com.recordingaudio.saz.model.BoxColorPreset
+import com.recordingaudio.saz.model.BoxStyleTemplate
 import com.recordingaudio.saz.model.ScalePreset
 import com.recordingaudio.saz.model.UpdateCheckResult
 import com.recordingaudio.saz.model.UserSettings
 import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.ui.components.AudioVisualizationSettingsCard
 import com.recordingaudio.saz.ui.components.BoxStyleSettingsCard
+import com.recordingaudio.saz.ui.components.ColorSpectrumSection
 import com.recordingaudio.saz.ui.components.GitHubUpdatesSettingsCard
+import com.recordingaudio.saz.ui.components.GlassAnimatedPopupDialog
 import com.recordingaudio.saz.ui.components.GlassCard
 import com.recordingaudio.saz.ui.components.GlassDefaults
 import com.recordingaudio.saz.ui.components.LanguageSettingsCard
@@ -98,9 +101,13 @@ fun SettingsScreen(
     onSelectLanguage: (AppLanguage) -> Unit,
     onSelectTemplate: (BackgroundTemplate) -> Unit,
     onPickCustomImage: () -> Unit,
+    onUseCustomImage: () -> Unit = {},
     onRemoveCustomImage: () -> Unit,
     onBlurChange: (Int) -> Unit,
+    onThemeColorChange: (enabled: Boolean, hue: Float, saturation: Float) -> Unit = { _, _, _ -> },
     onSelectBoxColorPreset: (BoxColorPreset) -> Unit,
+    onSelectBoxStyleTemplate: (BoxStyleTemplate) -> Unit = {},
+    onBoxCustomColorChange: (enabled: Boolean, hue: Float, saturation: Float) -> Unit = { _, _, _ -> },
     onBoxBlurChange: (Float) -> Unit,
     onSelectAnimation: (AnimationPreset) -> Unit,
     onToggleLowPerfVisualizer: (Boolean) -> Unit,
@@ -153,6 +160,8 @@ fun SettingsScreen(
     }
     val hasPendingBoxStyleChanges = pendingBoxColorPreset != settings.boxColorPreset ||
         abs(pendingBoxBlur - settings.boxBlur) > 0.005f
+
+    var showDebugConfirmDialog by remember { mutableStateOf(false) }
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -227,7 +236,26 @@ fun SettingsScreen(
 
                     Spacer(Modifier.height(10.dp))
 
-                    // Custom Image Picker Row
+                    // Custom Image Picker Row + "Use Image" button when another template is active
+                    if (settings.customBackgroundPath != null && settings.backgroundTemplate != BackgroundTemplate.CUSTOM) {
+                        Button(
+                            onClick = onUseCustomImage,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("use_background_image_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_use_image))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -247,7 +275,11 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (settings.customBackgroundPath != null) "Replace Image" else "Import JPG / PNG"
+                                text = if (settings.customBackgroundPath != null) {
+                                    stringResource(R.string.action_replace_image)
+                                } else {
+                                    stringResource(R.string.action_import_image)
+                                }
                             )
                         }
                         if (settings.customBackgroundPath != null) {
@@ -263,10 +295,28 @@ fun SettingsScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                Text("Remove")
+                                Text(stringResource(R.string.action_remove))
                             }
                         }
                     }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Independent Theme Accent Color HSV Spectrum + Saturation Picker
+                    ColorSpectrumSection(
+                        title = stringResource(R.string.settings_theme_hsv_title),
+                        enabled = settings.useCustomThemeColor,
+                        hue = settings.themeHue,
+                        saturation = settings.themeSaturation,
+                        previewValue = if (settings.backgroundTemplate.isLight) 0.78f else 0.96f,
+                        testTagPrefix = "theme",
+                        onToggleEnabled = { enabled ->
+                            onThemeColorChange(enabled, settings.themeHue, settings.themeSaturation)
+                        },
+                        onColorChange = { hue, sat ->
+                            onThemeColorChange(true, hue, sat)
+                        }
+                    )
 
                     // Background Blur Slider (staged safely until Done / Selesai; active only on custom image)
                     if (settings.backgroundTemplate == BackgroundTemplate.CUSTOM && settings.customBackgroundPath != null) {
@@ -352,12 +402,23 @@ fun SettingsScreen(
             item(key = "box_style") {
                 BoxStyleSettingsCard(
                     selectedPreset = pendingBoxColorPreset,
+                    selectedTemplate = settings.boxStyleTemplate,
                     brightness = pendingBoxBlur,
+                    useCustomBoxColor = settings.useCustomBoxColor,
+                    boxHue = settings.boxHue,
+                    boxSaturation = settings.boxSaturation,
                     isCustomBackground = settings.backgroundTemplate == BackgroundTemplate.CUSTOM &&
                         settings.customBackgroundPath != null,
                     hasPendingChanges = hasPendingBoxStyleChanges,
-                    onSelectPreset = { pendingBoxColorPreset = it },
+                    onSelectPreset = {
+                        pendingBoxColorPreset = it
+                        if (settings.useCustomBoxColor) {
+                            onBoxCustomColorChange(false, settings.boxHue, settings.boxSaturation)
+                        }
+                    },
+                    onSelectTemplate = onSelectBoxStyleTemplate,
                     onBrightnessChange = { pendingBoxBlur = it },
+                    onBoxCustomColorChange = onBoxCustomColorChange,
                     onApply = {
                         onSelectBoxColorPreset(pendingBoxColorPreset)
                         onBoxBlurChange(pendingBoxBlur)
@@ -756,7 +817,13 @@ fun SettingsScreen(
                         )
                         Switch(
                             checked = settings.developerLoggingEnabled,
-                            onCheckedChange = onToggleDeveloperLogging,
+                            onCheckedChange = { checked ->
+                                if (checked && !settings.developerLoggingEnabled) {
+                                    showDebugConfirmDialog = true
+                                } else {
+                                    onToggleDeveloperLogging(false)
+                                }
+                            },
                             modifier = Modifier.testTag("developer_logging_switch")
                         )
                     }
@@ -783,6 +850,60 @@ fun SettingsScreen(
                     testTag = "open_about_button",
                     onClick = onOpenAbout
                 )
+            }
+        }
+    }
+
+    if (showDebugConfirmDialog) {
+        GlassAnimatedPopupDialog(
+            onDismissRequest = { showDebugConfirmDialog = false }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.dev_logging_confirm_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.dev_logging_confirm_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showDebugConfirmDialog = false },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dev_logging_cancel_button")
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        onClick = {
+                            showDebugConfirmDialog = false
+                            onToggleDeveloperLogging(true)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SignalCoral,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("dev_logging_confirm_button")
+                    ) {
+                        Text(stringResource(R.string.dev_logging_confirm_yes))
+                    }
+                }
             }
         }
     }

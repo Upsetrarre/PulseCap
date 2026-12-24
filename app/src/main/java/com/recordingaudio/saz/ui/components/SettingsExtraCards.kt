@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,8 +47,11 @@ import com.recordingaudio.saz.BuildConfig
 import com.recordingaudio.saz.R
 import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.BoxColorPreset
+import com.recordingaudio.saz.model.BoxStyleTemplate
 import com.recordingaudio.saz.model.UpdateCheckResult
+import com.recordingaudio.saz.ui.theme.BoxStyleState
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
+import com.recordingaudio.saz.ui.theme.LocalBoxStyleState
 import com.recordingaudio.saz.ui.theme.MAX_BOX_BLUR
 import com.recordingaudio.saz.ui.theme.MIN_BOX_BLUR
 import com.recordingaudio.saz.ui.theme.StatusEmerald
@@ -121,18 +125,24 @@ fun LanguageSettingsCard(
 @Composable
 fun BoxStyleSettingsCard(
     selectedPreset: BoxColorPreset,
+    selectedTemplate: BoxStyleTemplate = BoxStyleTemplate.SMOKED,
     brightness: Float,
+    useCustomBoxColor: Boolean = false,
+    boxHue: Float = 220f,
+    boxSaturation: Float = 0.38f,
     isCustomBackground: Boolean = false,
     hasPendingChanges: Boolean = false,
     onSelectPreset: (BoxColorPreset) -> Unit,
+    onSelectTemplate: (BoxStyleTemplate) -> Unit = {},
     onBrightnessChange: (Float) -> Unit,
+    onBoxCustomColorChange: (enabled: Boolean, hue: Float, saturation: Float) -> Unit = { _, _, _ -> },
     onApply: () -> Unit = {},
     onCancel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val iconSize = (22f * LocalAppScaling.current.appIconScale).dp
     val clampedBlur = brightness.coerceIn(MIN_BOX_BLUR, MAX_BOX_BLUR)
-    val previewBlurDp = boxBlurToDp(clampedBlur)
+    val previewBlurDp = if (selectedTemplate == BoxStyleTemplate.STATIC) 0.dp else boxBlurToDp(clampedBlur)
     val previewPalette = resolveBoxSurface(
         baseSurface = MaterialTheme.colorScheme.surface,
         baseSurfaceHigh = MaterialTheme.colorScheme.surfaceVariant,
@@ -141,7 +151,18 @@ fun BoxStyleSettingsCard(
         baseOutline = MaterialTheme.colorScheme.outlineVariant,
         preset = selectedPreset,
         brightness = clampedBlur,
-        isCustomBackground = isCustomBackground
+        isCustomBackground = isCustomBackground,
+        template = selectedTemplate,
+        useCustomBoxColor = useCustomBoxColor,
+        boxHue = boxHue,
+        boxSaturation = boxSaturation
+    )
+    val previewBoxStyle = BoxStyleState(
+        template = selectedTemplate,
+        useCustomBoxColor = useCustomBoxColor,
+        boxHue = boxHue,
+        boxSaturation = boxSaturation,
+        isLightPreset = !useCustomBoxColor && selectedPreset.isLight
     )
 
     GlassCard(
@@ -180,35 +201,70 @@ fun BoxStyleSettingsCard(
                 }
             }
 
-            // Live mini preview box reflecting the PENDING preset & blur (1%–100% -> 0..24dp)
-            GlassContainer(
-                shape = RoundedCornerShape(12.dp),
-                fillColor = if (selectedPreset == BoxColorPreset.DEFAULT) {
-                    Color(0xFF0F141E).copy(alpha = boxBlurToFallbackAlpha(clampedBlur) * 0.85f)
-                } else {
-                    previewPalette.surface
-                },
-                borderColor = GlassDefaults.Border,
-                blurRadius = previewBlurDp,
-                shadowElevation = 0.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            // Live mini preview box reflecting the PENDING template, preset, HSV & blur
+            CompositionLocalProvider(LocalBoxStyleState provides previewBoxStyle) {
+                GlassContainer(
+                    shape = RoundedCornerShape(12.dp),
+                    fillColor = if (selectedPreset == BoxColorPreset.DEFAULT && !useCustomBoxColor && selectedTemplate == BoxStyleTemplate.SMOKED) {
+                        Color(0xFF0F141E).copy(alpha = boxBlurToFallbackAlpha(clampedBlur) * 0.85f)
+                    } else {
+                        previewPalette.surface
+                    },
+                    borderColor = previewPalette.outlineVariant,
+                    blurRadius = previewBlurDp,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = stringResource(R.string.settings_box_preview),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = previewPalette.onSurface
-                    )
-                    Text(
-                        text = "${selectedPreset.label} · ${(clampedBlur * 100f).roundToInt()}% (${String.format(Locale.US, "%.0f", previewBlurDp.value)} dp)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_box_preview),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = previewPalette.onSurface
+                        )
+                        val modeDetail = if (selectedTemplate == BoxStyleTemplate.STATIC) {
+                            "${selectedTemplate.label} · 100%"
+                        } else {
+                            "${selectedTemplate.label} · ${(clampedBlur * 100f).roundToInt()}% (${String.format(Locale.US, "%.0f", previewBlurDp.value)} dp)"
+                        }
+                        Text(
+                            text = modeDetail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            // Box Surface Template Selector (Smoked / Glass / Static Color)
+            Text(
+                text = stringResource(R.string.settings_box_template_label),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                BoxStyleTemplate.entries.forEach { tpl ->
+                    FilterChip(
+                        selected = selectedTemplate == tpl,
+                        onClick = { onSelectTemplate(tpl) },
+                        label = {
+                            Text(
+                                when (tpl) {
+                                    BoxStyleTemplate.SMOKED -> stringResource(R.string.box_template_smoked)
+                                    BoxStyleTemplate.GLASS -> stringResource(R.string.box_template_glass)
+                                    BoxStyleTemplate.STATIC -> stringResource(R.string.box_template_static)
+                                }
+                            )
+                        },
+                        modifier = Modifier.testTag("box_template_${tpl.name.lowercase()}")
                     )
                 }
             }
@@ -244,18 +300,41 @@ fun BoxStyleSettingsCard(
                 }
             }
 
+            ColorSpectrumSection(
+                title = stringResource(R.string.settings_box_hsv_title),
+                enabled = useCustomBoxColor,
+                hue = boxHue,
+                saturation = boxSaturation,
+                previewValue = 0.65f,
+                testTagPrefix = "box",
+                onToggleEnabled = { enabled ->
+                    onBoxCustomColorChange(enabled, boxHue, boxSaturation)
+                },
+                onColorChange = { hue, sat ->
+                    onBoxCustomColorChange(true, hue, sat)
+                }
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = stringResource(R.string.settings_box_brightness),
+                    text = if (selectedTemplate == BoxStyleTemplate.STATIC) {
+                        stringResource(R.string.settings_box_static_tone)
+                    } else {
+                        stringResource(R.string.settings_box_brightness)
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${(clampedBlur * 100f).roundToInt()}% · ${String.format(Locale.US, "%.1f", previewBlurDp.value)} dp",
+                    text = if (selectedTemplate == BoxStyleTemplate.STATIC) {
+                        "${(clampedBlur * 100f).roundToInt()}% (Solid)"
+                    } else {
+                        "${(clampedBlur * 100f).roundToInt()}% · ${String.format(Locale.US, "%.1f", previewBlurDp.value)} dp"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )

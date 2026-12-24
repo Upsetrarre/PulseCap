@@ -50,18 +50,20 @@ fun SpectrumVisualizer(
     recordingState: RecordingState,
     diagnostics: CaptureDiagnostics,
     lowPerformanceMode: Boolean,
+    isCaptureActive: Boolean = false,
     height: Dp = 96.dp,
     modifier: Modifier = Modifier
 ) {
+    val isLive = isCaptureActive || recordingState == RecordingState.RECORDING
     val signalColor = when {
-        recordingState == RecordingState.IDLE -> MaterialTheme.colorScheme.outline
+        !isLive && recordingState == RecordingState.IDLE -> MaterialTheme.colorScheme.outline
         diagnostics.signalState == CaptureSignalState.AUDIO_DETECTED -> StatusEmerald
         diagnostics.signalState == CaptureSignalState.SILENCE -> SignalAmber
         diagnostics.signalState == CaptureSignalState.CAPTURE_ERROR -> SignalCoral
         else -> SignalCoral
     }
     val signalLabel = when {
-        recordingState == RecordingState.IDLE && diagnostics.pcmSamplesReceived == 0L -> "IDLE"
+        !isLive && recordingState == RecordingState.IDLE && diagnostics.pcmSamplesReceived == 0L -> "IDLE"
         else -> diagnostics.signalState.label
     }
 
@@ -118,7 +120,7 @@ fun SpectrumVisualizer(
 
         if (lowPerformanceMode) {
             // Low-performance fallback: lightweight level meter bar without FFT Canvas drawing
-            val level = if (recordingState == RecordingState.RECORDING) diagnostics.currentRms.coerceIn(0f, 1f) else 0f
+            val level = if (isLive) diagnostics.currentRms.coerceIn(0f, 1f) else 0f
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -186,7 +188,7 @@ fun SpectrumVisualizer(
                         )
 
                         for (i in 0 until count) {
-                            val mag = if (recordingState == RecordingState.RECORDING) {
+                            val mag = if (isLive) {
                                 bars[i].coerceIn(0f, 1f)
                             } else {
                                 0f

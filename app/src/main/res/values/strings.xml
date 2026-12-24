@@ -108,4 +108,29 @@
     <string name="settings_appearance_pending">Pending changes — tap Done to apply</string>
     <string name="settings_appearance_applied">Appearance updated</string>
     <string name="motion_bg_active_hint">Motion parallax active (follows device gyroscope/accelerometer on imported images only).</string>
+
+    <string name="action_use_image">Use Image</string>
+    <string name="action_replace_image">Replace Image</string>
+    <string name="action_import_image">Import JPG / PNG</string>
+    <string name="action_remove">Remove</string>
+
+    <string name="settings_theme_hsv_title">Theme Accent Color (HSV)</string>
+    <string name="settings_box_template_label">Box Style Template</string>
+    <string name="box_template_smoked">Smoked</string>
+    <string name="box_template_glass">Glass</string>
+    <string name="box_template_static">Static Color</string>
+    <string name="settings_box_hsv_title">Box Tint Color (HSV)</string>
+    <string name="settings_box_static_tone">Static Surface Shade</string>
+    <string name="vis_custom_hsv_title">Waveform Color (HSV)</string>
+
+    <string name="source_internal">Internal Audio</string>
+    <string name="source_microphone">Microphone</string>
+    <string name="start_internal_recording">Start Internal Recording</string>
+    <string name="start_mic_recording">Start Mic Recording</string>
+    <string name="preview_hint_internal">Enable live preview to monitor internal audio before recording</string>
+    <string name="preview_hint_mic">Enable live preview to monitor microphone input before recording</string>
+
+    <string name="dev_logging_confirm_title">Are you sure?</string>
+    <string name="dev_logging_confirm_body">Enabling debug logging records local technical logs (capped at 2 MB) and may increase storage and battery usage. Turn it on only when diagnosing an issue.</string>
+    <string name="dev_logging_confirm_yes">Yes, I understand</string>
 </resources>

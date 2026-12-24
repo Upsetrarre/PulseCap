@@ -470,6 +470,7 @@ class FloatingControlManager(
                 leftBars = snapshot.waveformLeftBars,
                 rightBars = snapshot.waveformRightBars,
                 spectrumBars = snapshot.spectrumBars,
+                roundBars = snapshot.roundWaveformBars,
                 visualization = snapshot.visualization,
                 channelCount = snapshot.diagnostics.channelCount,
                 isCaptureActive = snapshot.isCaptureActive,
@@ -1733,6 +1734,7 @@ private class FloatingWaveformView(context: Context) : View(context) {
     private var leftBars: List<Float> = emptyList()
     private var rightBars: List<Float> = emptyList()
     private var spectrumBars: List<Float> = emptyList()
+    private var roundBars: List<Float> = emptyList()
     private var visualization: VisualizationSettings = VisualizationSettings()
     private var channelCount: Int = 2
     private var isCaptureActive: Boolean = false
@@ -1757,6 +1759,7 @@ private class FloatingWaveformView(context: Context) : View(context) {
         leftBars: List<Float>,
         rightBars: List<Float>,
         spectrumBars: List<Float>,
+        roundBars: List<Float>,
         visualization: VisualizationSettings,
         channelCount: Int,
         isCaptureActive: Boolean,
@@ -1766,6 +1769,7 @@ private class FloatingWaveformView(context: Context) : View(context) {
         this.leftBars = leftBars
         this.rightBars = rightBars
         this.spectrumBars = spectrumBars
+        this.roundBars = roundBars
         this.visualization = visualization
         this.channelCount = channelCount
         this.isCaptureActive = isCaptureActive
@@ -1779,8 +1783,20 @@ private class FloatingWaveformView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val primaryColor = Color.parseColor(visualization.colorPreset.primaryArgb)
-        val secondaryColor = Color.parseColor(visualization.colorPreset.secondaryArgb)
+        val primaryColor = if (visualization.useCustomColor) {
+            Color.HSVToColor(floatArrayOf(visualization.customHue, visualization.customSaturation.coerceIn(0f, 1f), 0.98f))
+        } else if (visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM) {
+            Color.WHITE
+        } else {
+            Color.parseColor(visualization.colorPreset.primaryArgb)
+        }
+        val secondaryColor = if (visualization.useCustomColor) {
+            Color.HSVToColor(floatArrayOf((visualization.customHue + 28f) % 360f, (visualization.customSaturation * 0.92f).coerceIn(0f, 1f), 0.95f))
+        } else if (visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM) {
+            Color.WHITE
+        } else {
+            Color.parseColor(visualization.colorPreset.secondaryArgb)
+        }
         val gain = visualization.waveformAmplitudeScale.coerceIn(0.5f, 2.5f)
         val thickness = visualization.waveformThickness.coerceIn(0.5f, 1.8f)
 
@@ -1793,7 +1809,7 @@ private class FloatingWaveformView(context: Context) : View(context) {
             else -> Color.parseColor("#88F43F5E")
         }
 
-        val shaderKey = "${h.toInt()}_${visualization.colorPreset.name}"
+        val shaderKey = "${h.toInt()}_${visualization.colorPreset.name}_${visualization.useCustomColor}_${visualization.customHue.toInt()}_${(visualization.customSaturation * 100).toInt()}"
         if (activeShaderKey != shaderKey || activeGradient == null) {
             activeShaderKey = shaderKey
             activeGradient = LinearGradient(
@@ -1806,22 +1822,20 @@ private class FloatingWaveformView(context: Context) : View(context) {
 
         when (visualization.mode) {
             VisualizationMode.TIME_DOMAIN_WAVEFORM -> {
+                // RoundBars VN preset: clean flat_dots idle state with no center guide line
                 val cy = h / 2f
-                centerLinePaint.color = lineColor
-                centerLinePaint.strokeWidth = 2f
-                canvas.drawLine(0f, cy, w, cy, centerLinePaint)
-                if (!isAudio || bars.isEmpty()) return
-
-                barPaint.shader = activeGradient
-                val count = bars.size
+                val source = if (roundBars.isNotEmpty()) roundBars else bars
+                val count = if (source.isNotEmpty()) source.size else 36
                 val slotW = w / count.toFloat()
-                val barW = (slotW * 0.62f * thickness).coerceIn(2f, (slotW * 0.92f).coerceAtLeast(2f))
+                val baseW = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2.2f, context.resources.displayMetrics) * thickness
+                val barW = baseW.coerceIn(1.8f, (slotW * 0.78f).coerceAtLeast(1.8f))
                 val maxBarH = h * 0.88f
-                val minBarH = 3f
+                barPaint.shader = null
+                barPaint.color = primaryColor
                 for (i in 0 until count) {
-                    val amp = (bars[i] * gain).coerceIn(0f, 1f)
-                    if (amp <= 0.008f) continue
-                    val bh = (amp * maxBarH).coerceAtLeast(minBarH)
+                    val raw = if (isAudio && i < source.size) source[i] else 0f
+                    val amp = (raw * gain).coerceIn(0f, 1f)
+                    val bh = if (amp <= 0.008f) barW else (amp * maxBarH).coerceAtLeast(barW)
                     val left = i * slotW + (slotW - barW) / 2f
                     rect.set(left, cy - bh / 2f, left + barW, cy + bh / 2f)
                     canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)

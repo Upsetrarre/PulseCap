@@ -241,7 +241,7 @@ class LogManager(
         const val ACTIVE_LOG_FILE = "audio_recording_current.log"
         const val MAX_LOG_ENTRIES = 2000
         const val MAX_LOG_FILES = 5
-        const val MAX_LOG_FILE_BYTES = 1024L * 1024L // 5 × 1 MB = 5.0 MB max total
+        const val MAX_LOG_FILE_BYTES = 400L * 1024L // 5 × 400 KB = 2.0 MB max total
         const val MAX_TOTAL_LOG_BYTES = MAX_LOG_FILES * MAX_LOG_FILE_BYTES
 
         fun rotatedFileName(index: Int): String = "audio_recording_$index.log"

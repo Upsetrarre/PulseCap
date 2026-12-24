@@ -13,8 +13,10 @@ import com.recordingaudio.saz.logging.CrashHandler
 import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.AudioQualityPreset
+import com.recordingaudio.saz.model.AudioSourceMode
 import com.recordingaudio.saz.model.BackgroundTemplate
 import com.recordingaudio.saz.model.BoxColorPreset
+import com.recordingaudio.saz.model.BoxStyleTemplate
 import com.recordingaudio.saz.model.CodecCapability
 import com.recordingaudio.saz.model.LogEntity
 import com.recordingaudio.saz.model.LogSeverity
@@ -218,6 +220,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startCapturePreview(resultCode, dataIntent, preset, startRecordingImmediately = true)
     }
 
+    fun startMicCapturePreview(
+        preset: AudioQualityPreset,
+        startRecordingImmediately: Boolean = false
+    ) {
+        val intent = Intent(app, AudioRecordingService::class.java).apply {
+            action = AudioRecordingService.ACTION_START_MIC_CAPTURE
+            putExtra(AudioRecordingService.EXTRA_PRESET, preset.name)
+            putExtra(AudioRecordingService.EXTRA_SOURCE_MODE, AudioSourceMode.MICROPHONE.name)
+            putExtra(AudioRecordingService.EXTRA_START_RECORDING_AFTER, startRecordingImmediately)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                app.startForegroundService(intent)
+            } else {
+                app.startService(intent)
+            }
+        } catch (e: Exception) {
+            app.logManager.logException("Service", "Failed to start microphone capture service", e)
+            _toastMessage.value = "Could not start microphone capture: ${e.message}"
+        }
+    }
+
+    fun startMicRecording(preset: AudioQualityPreset) {
+        startMicCapturePreview(preset, startRecordingImmediately = true)
+    }
+
     fun startRecordingWithExistingSession(preset: AudioQualityPreset) {
         runCatching {
             app.startService(
@@ -365,6 +393,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setBoxBlur(blur: Float) {
         viewModelScope.launch {
             app.settingsRepository.setBoxBlur(blur)
+        }
+    }
+
+    fun setBoxStyleTemplate(template: BoxStyleTemplate) {
+        viewModelScope.launch {
+            app.settingsRepository.setBoxStyleTemplate(template)
+        }
+    }
+
+    fun setThemeColor(enabled: Boolean, hue: Float, saturation: Float) {
+        viewModelScope.launch {
+            app.settingsRepository.setThemeColor(enabled, hue, saturation)
+        }
+    }
+
+    fun setBoxCustomColor(enabled: Boolean, hue: Float, saturation: Float) {
+        viewModelScope.launch {
+            app.settingsRepository.setBoxCustomColor(enabled, hue, saturation)
+        }
+    }
+
+    fun setAudioSourceMode(mode: AudioSourceMode) {
+        if (recordingSnapshot.value.state != RecordingState.IDLE) return
+        val wasActivePreview = recordingSnapshot.value.isCaptureActive &&
+            recordingSnapshot.value.audioSourceMode != mode
+        viewModelScope.launch {
+            app.settingsRepository.setAudioSourceMode(mode)
+            if (wasActivePreview) {
+                stopCapturePreview()
+            }
         }
     }
 

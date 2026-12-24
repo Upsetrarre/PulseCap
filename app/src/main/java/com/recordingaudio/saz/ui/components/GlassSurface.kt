@@ -68,10 +68,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.recordingaudio.saz.model.BoxStyleTemplate
 import com.recordingaudio.saz.ui.theme.DEFAULT_BOX_BLUR
+import com.recordingaudio.saz.ui.theme.LocalBoxStyleState
 import com.recordingaudio.saz.ui.theme.OnDarkPrimary
+import com.recordingaudio.saz.ui.theme.OnLightPrimary
 import com.recordingaudio.saz.ui.theme.boxBlurToDp
 import com.recordingaudio.saz.ui.theme.boxBlurToFallbackAlpha
+import com.recordingaudio.saz.ui.theme.hsvToColor
+import com.recordingaudio.saz.ui.theme.relativeLuminance
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -169,21 +174,61 @@ fun GlassContainer(
     content: @Composable BoxScope.() -> Unit
 ) {
     val backdrop = LocalBackdropBlurState.current
+    val boxStyle = LocalBoxStyleState.current
+    val isStatic = boxStyle.template == BoxStyleTemplate.STATIC
+    val isGlass = boxStyle.template == BoxStyleTemplate.GLASS
     val resolvedBlurRadius = blurRadius ?: boxBlurToDp(backdrop.boxBlur)
     val supportsGpuBlur = enableRealTimeBlur &&
+        !isStatic &&
         backdrop.useRealTimeBlur &&
         !backdrop.lowPerfMode &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop.backgroundLayer != null
     val shouldDrawBlurEffect = supportsGpuBlur && resolvedBlurRadius >= 0.5.dp
 
-    val resolvedFill = fillColor ?: if (supportsGpuBlur) {
-        // Keep cards slightly clearer when blur is dialed down near 1%
-        val norm = (resolvedBlurRadius.value / 24f).coerceIn(0f, 1f)
-        Color(0xFF0F141E).copy(alpha = 0.28f + norm * 0.26f)
+    val baseTint = when {
+        boxStyle.useCustomBoxColor -> hsvToColor(
+            boxStyle.boxHue,
+            boxStyle.boxSaturation,
+            when {
+                isGlass -> 0.48f
+                isStatic -> (0.10f + backdrop.boxBlur * 0.22f).coerceIn(0.08f, 0.42f)
+                else -> 0.18f
+            }
+        )
+        isGlass -> Color(0xFFFFFFFF)
+        isStatic -> Color(0xFF161B26)
+        else -> Color(0xFF0F141E)
+    }
+
+    val resolvedFill = fillColor ?: when {
+        isStatic -> baseTint.copy(alpha = 1.0f)
+        isGlass && supportsGpuBlur -> baseTint.copy(
+            alpha = if (boxStyle.useCustomBoxColor) 0.24f else 0.15f
+        )
+        isGlass -> baseTint.copy(
+            alpha = (if (boxStyle.useCustomBoxColor) 0.34f else 0.22f)
+        )
+        supportsGpuBlur -> {
+            // Keep smoked cards slightly clearer when blur is dialed down near 1%
+            val norm = (resolvedBlurRadius.value / 24f).coerceIn(0f, 1f)
+            baseTint.copy(alpha = 0.28f + norm * 0.28f)
+        }
+        else -> {
+            // Fallback on Android 11- / low-perf mode maps slider directly to smoked-glass opacity
+            baseTint.copy(alpha = boxBlurToFallbackAlpha(backdrop.boxBlur))
+        }
+    }
+
+    val resolvedBorderColor = if (borderColor == GlassDefaults.Border && isGlass) {
+        Color(0x47FFFFFF)
     } else {
-        // Fallback on Android 11- / low-perf mode maps slider directly to smoked-glass opacity
-        Color(0xFF0F141E).copy(alpha = boxBlurToFallbackAlpha(backdrop.boxBlur))
+        borderColor
+    }
+    val resolvedContentColor = if (contentColor == OnDarkPrimary && relativeLuminance(resolvedFill) > 0.60f && resolvedFill.alpha > 0.70f) {
+        OnLightPrimary
+    } else {
+        contentColor
     }
 
     var selfOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -262,10 +307,10 @@ fun GlassContainer(
                         Modifier
                     }
                 )
-                .border(BorderStroke(borderWidth, borderColor), shape)
+                .border(BorderStroke(borderWidth, resolvedBorderColor), shape)
         )
 
-        CompositionLocalProvider(LocalContentColor provides contentColor) {
+        CompositionLocalProvider(LocalContentColor provides resolvedContentColor) {
             content()
         }
     }
