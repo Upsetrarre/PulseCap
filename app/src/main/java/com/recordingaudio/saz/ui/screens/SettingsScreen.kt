@@ -104,10 +104,10 @@ fun SettingsScreen(
     onUseCustomImage: () -> Unit = {},
     onRemoveCustomImage: () -> Unit,
     onBlurChange: (Int) -> Unit,
-    onThemeColorChange: (enabled: Boolean, hue: Float, saturation: Float) -> Unit = { _, _, _ -> },
+    onThemeColorChange: (enabled: Boolean, hue: Float, saturation: Float, value: Float) -> Unit = { _, _, _, _ -> },
     onSelectBoxColorPreset: (BoxColorPreset) -> Unit,
     onSelectBoxStyleTemplate: (BoxStyleTemplate) -> Unit = {},
-    onBoxCustomColorChange: (enabled: Boolean, hue: Float, saturation: Float) -> Unit = { _, _, _ -> },
+    onBoxCustomColorChange: (enabled: Boolean, hue: Float, saturation: Float, value: Float) -> Unit = { _, _, _, _ -> },
     onBoxBlurChange: (Float) -> Unit,
     onSelectAnimation: (AnimationPreset) -> Unit,
     onToggleLowPerfVisualizer: (Boolean) -> Unit,
@@ -297,19 +297,19 @@ fun SettingsScreen(
 
                     Spacer(Modifier.height(10.dp))
 
-                    // Independent Theme Accent Color HSV Spectrum + Saturation Picker
+                    // Independent Theme Accent Color HSV Spectrum (collapsed under "Selebihnya", commit on "Selesai")
                     ColorSpectrumSection(
                         title = stringResource(R.string.settings_theme_hsv_title),
                         enabled = settings.useCustomThemeColor,
                         hue = settings.themeHue,
                         saturation = settings.themeSaturation,
-                        previewValue = if (settings.backgroundTemplate.isLight) 0.78f else 0.96f,
+                        value = settings.themeValue,
                         testTagPrefix = "theme",
                         onToggleEnabled = { enabled ->
-                            onThemeColorChange(enabled, settings.themeHue, settings.themeSaturation)
+                            onThemeColorChange(enabled, settings.themeHue, settings.themeSaturation, settings.themeValue)
                         },
-                        onColorChange = { hue, sat ->
-                            onThemeColorChange(true, hue, sat)
+                        onApplyColor = { hue, sat, value ->
+                            onThemeColorChange(true, hue, sat, value)
                         }
                     )
 
@@ -402,6 +402,7 @@ fun SettingsScreen(
                     useCustomBoxColor = settings.useCustomBoxColor,
                     boxHue = settings.boxHue,
                     boxSaturation = settings.boxSaturation,
+                    boxValue = settings.boxValue,
                     isCustomBackground = settings.backgroundTemplate == BackgroundTemplate.CUSTOM &&
                         settings.customBackgroundPath != null,
                     hasPendingChanges = abs(pendingBoxBlur - settings.boxBlur) > 0.005f,

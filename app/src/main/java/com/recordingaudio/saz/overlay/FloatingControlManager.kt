@@ -25,6 +25,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
@@ -854,12 +855,24 @@ class FloatingControlManager(
                 topMargin = targetY
             }
             btn.elevation = dp(12).toFloat()
-            // Anchor transform origin toward the trigger bubble side
-            btn.pivotX = if (isRightSide) btnHitSizePx.toFloat() else 0f
+            val gatherDx = anchorLocalX - (targetX + btnHitSizePx / 2f)
+            val gatherDy = anchorLocalY - (targetY + btnHitSizePx / 2f)
+            btn.tag = gatherDx to gatherDy
+            btn.pivotX = btnHitSizePx * 0.5f
             btn.pivotY = btnHitSizePx * 0.5f
             btn.reducedMotion = reducedMotion
-            btn.scaleX = if (reducedMotion) 1f else 0.85f
-            btn.scaleY = if (reducedMotion) 1f else 0.85f
+            if (reducedMotion) {
+                btn.translationX = 0f
+                btn.translationY = 0f
+                btn.scaleX = 1f
+                btn.scaleY = 1f
+            } else {
+                // Start stacked at the anchor bubble center before scattering outward
+                btn.translationX = gatherDx
+                btn.translationY = gatherDy
+                btn.scaleX = 0.35f
+                btn.scaleY = 0.35f
+            }
             btn.alpha = 0f
             menuContainer.addView(btn)
             btn.bringToFront()
@@ -908,19 +921,25 @@ class FloatingControlManager(
             .start()
         actionButtons.forEachIndexed { idx, btn ->
             val targetAlpha = if (btn.isEnabled) 1f else 0.55f
-            btn.animate()
-                .alpha(targetAlpha)
-                .setStartDelay(if (reducedMotion) 0L else idx * timing.staggerMs)
-                .setDuration(if (reducedMotion) 75L else 185L)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
-            if (!reducedMotion) {
-                btn.animateScaleSpring(
-                    targetScale = 1.0f,
-                    dampingRatio = 0.65f,
-                    stiffness = 400f,
-                    startDelayMs = idx * timing.staggerMs
-                )
+            val delayMs = if (reducedMotion) 0L else idx * timing.staggerMs
+            if (reducedMotion) {
+                btn.animate()
+                    .alpha(targetAlpha)
+                    .setDuration(75L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            } else {
+                // Scatter outward from the stacked anchor bubble to each radial position
+                btn.animate()
+                    .alpha(targetAlpha)
+                    .translationX(0f)
+                    .translationY(0f)
+                    .scaleX(1.0f)
+                    .scaleY(1.0f)
+                    .setStartDelay(delayMs)
+                    .setDuration(240L)
+                    .setInterpolator(OvershootInterpolator(1.15f))
+                    .start()
             }
         }
     }
@@ -953,30 +972,40 @@ class FloatingControlManager(
         isCollapsing = true
         val timing = animationTimingForPreset(lastSnapshot.animationPreset)
         val reducedMotion = lastSnapshot.animationPreset.reducedMotion || isSystemReducedMotion()
+        val gatherDurationMs = if (reducedMotion) 65L else maxOf(timing.closeDurationMs, 175L)
         buttons.forEachIndexed { idx, btn ->
             btn.isEnabled = false
             btn.isClickable = false
             btn.cancelAllAnimations()
             val delayMs = if (reducedMotion || timing.staggerMs == 0L) 0L else (buttons.size - 1 - idx) * (timing.staggerMs / 2L)
-            btn.animate()
-                .alpha(0f)
-                .setStartDelay(delayMs)
-                .setDuration(if (reducedMotion) 60L else timing.closeDurationMs)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
-            if (!reducedMotion) {
-                btn.animateScaleSpring(
-                    targetScale = 0.85f,
-                    dampingRatio = 0.65f,
-                    stiffness = 400f,
-                    startDelayMs = delayMs
-                )
+            if (reducedMotion) {
+                btn.animate()
+                    .alpha(0f)
+                    .setStartDelay(delayMs)
+                    .setDuration(60L)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            } else {
+                // Gather all radial buttons back into the anchor bubble center before closing
+                val offset = btn.tag as? Pair<*, *>
+                val dx = (offset?.first as? Float) ?: 0f
+                val dy = (offset?.second as? Float) ?: 0f
+                btn.animate()
+                    .alpha(0f)
+                    .translationX(dx)
+                    .translationY(dy)
+                    .scaleX(0.35f)
+                    .scaleY(0.35f)
+                    .setStartDelay(delayMs)
+                    .setDuration(gatherDurationMs)
+                    .setInterpolator(AccelerateInterpolator(1.2f))
+                    .start()
             }
         }
         mv.animate().cancel()
         mv.animate()
             .alpha(0f)
-            .setDuration((if (reducedMotion) 65L else timing.closeDurationMs) + timing.staggerMs)
+            .setDuration(gatherDurationMs + if (reducedMotion) 0L else timing.staggerMs * 2L)
             .withEndAction { finalizeCollapseImmediate() }
             .start()
     }
@@ -1867,15 +1896,16 @@ private class FloatingWaveformView(context: Context) : View(context) {
 
         val isRoundBarsMode = visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM ||
             visualization.mode == VisualizationMode.STEREO_WAVEFORM
+        val customV = visualization.customValue.coerceIn(0f, 1f)
         val primaryColor = if (visualization.useCustomColor) {
-            Color.HSVToColor(floatArrayOf(visualization.customHue, visualization.customSaturation.coerceIn(0f, 1f), 0.98f))
+            Color.HSVToColor(floatArrayOf(visualization.customHue, visualization.customSaturation.coerceIn(0f, 1f), customV))
         } else if (isRoundBarsMode) {
             Color.WHITE
         } else {
             Color.parseColor(visualization.colorPreset.primaryArgb)
         }
         val secondaryColor = if (visualization.useCustomColor) {
-            Color.HSVToColor(floatArrayOf((visualization.customHue + 28f) % 360f, (visualization.customSaturation * 0.92f).coerceIn(0f, 1f), 0.95f))
+            Color.HSVToColor(floatArrayOf((visualization.customHue + 28f) % 360f, (visualization.customSaturation * 0.92f).coerceIn(0f, 1f), (customV * 0.96f).coerceIn(0f, 1f)))
         } else if (visualization.mode == VisualizationMode.STEREO_WAVEFORM) {
             Color.argb(200, 255, 255, 255)
         } else if (isRoundBarsMode) {
@@ -1895,7 +1925,7 @@ private class FloatingWaveformView(context: Context) : View(context) {
             else -> Color.parseColor("#88F43F5E")
         }
 
-        val shaderKey = "${h.toInt()}_${visualization.colorPreset.name}_${visualization.useCustomColor}_${visualization.customHue.toInt()}_${(visualization.customSaturation * 100).toInt()}"
+        val shaderKey = "${h.toInt()}_${visualization.colorPreset.name}_${visualization.useCustomColor}_${visualization.customHue.toInt()}_${(visualization.customSaturation * 100).toInt()}_${(customV * 100).toInt()}"
         if (activeShaderKey != shaderKey || activeGradient == null) {
             activeShaderKey = shaderKey
             activeGradient = LinearGradient(
@@ -1923,7 +1953,8 @@ private class FloatingWaveformView(context: Context) : View(context) {
                 barPaint.shader = null
                 barPaint.color = primaryColor
                 for (i in 0 until count) {
-                    val amp = if (isAudio && i < source.size) source[i].coerceIn(0f, 1f) else 0f
+                    // Drain already-entered bars smoothly to flat dots when silence arrives
+                    val amp = if (isCaptureActive && i < source.size) source[i].coerceIn(0f, 1f) else 0f
                     val bh = if (amp <= 0.002f) barW else (amp * maxBarH).coerceAtLeast(barW)
                     val left = i * slotW + (slotW - barW) / 2f
                     rect.set(left, cy - bh / 2f, left + barW, cy + bh / 2f)
@@ -1950,13 +1981,13 @@ private class FloatingWaveformView(context: Context) : View(context) {
                 barPaint.shader = null
                 for (i in 0 until count) {
                     val left = i * slotW + (slotW - barW) / 2f
-                    val lAmp = if (isAudio && i < srcL.size) srcL[i].coerceIn(0f, 1f) else 0f
+                    val lAmp = if (isCaptureActive && i < srcL.size) srcL[i].coerceIn(0f, 1f) else 0f
                     val lh = if (lAmp <= 0.002f) barW else (lAmp * laneMaxH).coerceAtLeast(barW)
                     barPaint.color = primaryColor
                     rect.set(left, topCy - lh / 2f, left + barW, topCy + lh / 2f)
                     canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
                     if (!isMono) {
-                        val rAmp = if (isAudio && i < srcR.size) srcR[i].coerceIn(0f, 1f) else 0f
+                        val rAmp = if (isCaptureActive && i < srcR.size) srcR[i].coerceIn(0f, 1f) else 0f
                         val rh = if (rAmp <= 0.002f) barW else (rAmp * laneMaxH).coerceAtLeast(barW)
                         barPaint.color = secondaryColor
                         rect.set(left, botCy - rh / 2f, left + barW, botCy + rh / 2f)

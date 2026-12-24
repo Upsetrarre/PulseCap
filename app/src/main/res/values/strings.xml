@@ -122,6 +122,10 @@
     <string name="settings_box_hsv_title">Box Tint Color (HSV)</string>
     <string name="settings_box_static_tone">Static Surface Shade</string>
     <string name="vis_custom_hsv_title">Waveform Color (HSV)</string>
+    <string name="color_spectrum_more">More</string>
+    <string name="color_spectrum_hue">Color Spectrum (Hue)</string>
+    <string name="color_spectrum_saturation">Saturation</string>
+    <string name="color_spectrum_value">Brightness (Black ↔ Bright)</string>
 
     <string name="source_internal">Internal Audio</string>
     <string name="source_microphone">Microphone</string>

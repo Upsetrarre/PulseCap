@@ -122,6 +122,10 @@
     <string name="settings_box_hsv_title">Warna Kotak (HSV)</string>
     <string name="settings_box_static_tone">Kecerahan Warna Statis</string>
     <string name="vis_custom_hsv_title">Warna Waveform (HSV)</string>
+    <string name="color_spectrum_more">Selebihnya</string>
+    <string name="color_spectrum_hue">Spektrum Warna (Hue)</string>
+    <string name="color_spectrum_saturation">Saturasi</string>
+    <string name="color_spectrum_value">Kecerahan (Hitam ↔ Terang)</string>
 
     <string name="source_internal">Audio Internal</string>
     <string name="source_microphone">Mikrofon</string>

@@ -80,13 +80,16 @@ class SettingsRepository(context: Context) {
         val USE_CUSTOM_THEME_COLOR = booleanPreferencesKey("use_custom_theme_color")
         val THEME_HUE = floatPreferencesKey("theme_hue")
         val THEME_SATURATION = floatPreferencesKey("theme_saturation")
+        val THEME_VALUE = floatPreferencesKey("theme_value")
         val USE_CUSTOM_BOX_COLOR = booleanPreferencesKey("use_custom_box_color")
         val BOX_HUE = floatPreferencesKey("box_hue")
         val BOX_SATURATION = floatPreferencesKey("box_saturation")
+        val BOX_VALUE = floatPreferencesKey("box_value")
         val AUDIO_SOURCE_MODE = stringPreferencesKey("audio_source_mode")
         val VIS_USE_CUSTOM_COLOR = booleanPreferencesKey("vis_use_custom_color")
         val VIS_CUSTOM_HUE = floatPreferencesKey("vis_custom_hue")
         val VIS_CUSTOM_SATURATION = floatPreferencesKey("vis_custom_saturation")
+        val VIS_CUSTOM_VALUE = floatPreferencesKey("vis_custom_value")
         val VIS_VN_BAR_COUNT = intPreferencesKey("vis_vn_bar_count")
         val VIS_VN_SENSITIVITY = floatPreferencesKey("vis_vn_sensitivity")
         val VIS_VN_BAR_WIDTH_PX = floatPreferencesKey("vis_vn_bar_width_px")
@@ -124,9 +127,11 @@ class SettingsRepository(context: Context) {
                 useCustomThemeColor = prefs[Keys.USE_CUSTOM_THEME_COLOR] ?: false,
                 themeHue = (prefs[Keys.THEME_HUE] ?: 199f).coerceIn(0f, 360f),
                 themeSaturation = (prefs[Keys.THEME_SATURATION] ?: 0.77f).coerceIn(0f, 1f),
+                themeValue = (prefs[Keys.THEME_VALUE] ?: 0.96f).coerceIn(0f, 1f),
                 useCustomBoxColor = prefs[Keys.USE_CUSTOM_BOX_COLOR] ?: false,
                 boxHue = (prefs[Keys.BOX_HUE] ?: 220f).coerceIn(0f, 360f),
                 boxSaturation = (prefs[Keys.BOX_SATURATION] ?: 0.38f).coerceIn(0f, 1f),
+                boxValue = (prefs[Keys.BOX_VALUE] ?: 0.28f).coerceIn(0f, 1f),
                 audioSourceMode = enumOrDefault(prefs[Keys.AUDIO_SOURCE_MODE], AudioSourceMode.INTERNAL),
                 language = enumOrDefault(prefs[Keys.APP_LANGUAGE], AppLanguage.SYSTEM),
                 animationPreset = enumOrDefault(prefs[Keys.ANIMATION_PRESET], AnimationPreset.BETTER),
@@ -175,6 +180,7 @@ class SettingsRepository(context: Context) {
                     useCustomColor = prefs[Keys.VIS_USE_CUSTOM_COLOR] ?: false,
                     customHue = (prefs[Keys.VIS_CUSTOM_HUE] ?: 195f).coerceIn(0f, 360f),
                     customSaturation = (prefs[Keys.VIS_CUSTOM_SATURATION] ?: 0.0f).coerceIn(0f, 1f),
+                    customValue = (prefs[Keys.VIS_CUSTOM_VALUE] ?: 0.98f).coerceIn(0f, 1f),
                     vnBarCount = (prefs[Keys.VIS_VN_BAR_COUNT] ?: VisualizationSettings.DEFAULT_VN_BAR_COUNT)
                         .coerceIn(VisualizationSettings.MIN_VN_BAR_COUNT, VisualizationSettings.MAX_VN_BAR_COUNT),
                     vnSensitivity = (prefs[Keys.VIS_VN_SENSITIVITY] ?: VisualizationSettings.DEFAULT_VN_SENSITIVITY)
@@ -337,6 +343,7 @@ class SettingsRepository(context: Context) {
             prefs[Keys.VIS_USE_CUSTOM_COLOR] = vis.useCustomColor
             prefs[Keys.VIS_CUSTOM_HUE] = vis.customHue.coerceIn(0f, 360f)
             prefs[Keys.VIS_CUSTOM_SATURATION] = vis.customSaturation.coerceIn(0f, 1f)
+            prefs[Keys.VIS_CUSTOM_VALUE] = vis.customValue.coerceIn(0f, 1f)
             prefs[Keys.VIS_VN_BAR_COUNT] = vis.vnBarCount.coerceIn(
                 VisualizationSettings.MIN_VN_BAR_COUNT,
                 VisualizationSettings.MAX_VN_BAR_COUNT
@@ -380,19 +387,21 @@ class SettingsRepository(context: Context) {
         context.pulseCapDataStore.edit { it[Keys.BOX_BLUR] = blur.coerceIn(0.01f, 1.0f) }
     }
 
-    suspend fun setThemeColor(enabled: Boolean, hue: Float, saturation: Float) {
+    suspend fun setThemeColor(enabled: Boolean, hue: Float, saturation: Float, value: Float = 0.96f) {
         context.pulseCapDataStore.edit { prefs ->
             prefs[Keys.USE_CUSTOM_THEME_COLOR] = enabled
             prefs[Keys.THEME_HUE] = hue.coerceIn(0f, 360f)
             prefs[Keys.THEME_SATURATION] = saturation.coerceIn(0f, 1f)
+            prefs[Keys.THEME_VALUE] = value.coerceIn(0f, 1f)
         }
     }
 
-    suspend fun setBoxCustomColor(enabled: Boolean, hue: Float, saturation: Float) {
+    suspend fun setBoxCustomColor(enabled: Boolean, hue: Float, saturation: Float, value: Float = 0.28f) {
         context.pulseCapDataStore.edit { prefs ->
             prefs[Keys.USE_CUSTOM_BOX_COLOR] = enabled
             prefs[Keys.BOX_HUE] = hue.coerceIn(0f, 360f)
             prefs[Keys.BOX_SATURATION] = saturation.coerceIn(0f, 1f)
+            prefs[Keys.BOX_VALUE] = value.coerceIn(0f, 1f)
         }
     }
 

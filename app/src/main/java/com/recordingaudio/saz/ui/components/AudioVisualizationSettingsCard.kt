@@ -445,17 +445,18 @@ fun AudioVisualizationSettingsCard(
                 enabled = visualization.useCustomColor,
                 hue = visualization.customHue,
                 saturation = visualization.customSaturation,
-                previewValue = 0.98f,
+                value = visualization.customValue,
                 testTagPrefix = "waveform",
                 onToggleEnabled = { enabled ->
                     onUpdate(visualization.copy(useCustomColor = enabled))
                 },
-                onColorChange = { hue, sat ->
+                onApplyColor = { hue, sat, value ->
                     onUpdate(
                         visualization.copy(
                             useCustomColor = true,
                             customHue = hue,
-                            customSaturation = sat
+                            customSaturation = sat,
+                            customValue = value
                         )
                     )
                 }

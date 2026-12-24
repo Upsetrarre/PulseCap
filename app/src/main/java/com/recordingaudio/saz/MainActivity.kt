@@ -7,11 +7,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.animation.DecelerateInterpolator
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -502,6 +504,47 @@ private fun PulseCapRoot(
     val systemReducedMotion = rememberSystemReducedMotion()
     val reducedMotion = systemReducedMotion || settings.animationPreset.reducedMotion
 
+    // Request 90-120 Hz display mode on HIGH preset so supported screens don't lock the window to 60 Hz
+    LaunchedEffect(activity, settings.animationPreset) {
+        runCatching {
+            val window = activity.window ?: return@runCatching
+            val attrs = window.attributes
+            val dm = activity.getSystemService(DisplayManager::class.java)
+            val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+            when (settings.animationPreset) {
+                com.recordingaudio.saz.model.AnimationPreset.HIGH -> {
+                    if (display != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        val active = display.mode
+                        val best = display.supportedModes
+                            .filter { it.physicalWidth == active.physicalWidth && it.physicalHeight == active.physicalHeight }
+                            .filter { it.refreshRate >= 89.5f }
+                            .minByOrNull { kotlin.math.abs(it.refreshRate - 90f) }
+                            ?: display.supportedModes
+                                .filter { it.physicalWidth == active.physicalWidth && it.physicalHeight == active.physicalHeight }
+                                .maxByOrNull { it.refreshRate }
+                        if (best != null) {
+                            attrs.preferredDisplayModeId = best.modeId
+                            attrs.preferredRefreshRate = best.refreshRate
+                        } else {
+                            attrs.preferredRefreshRate = 90f
+                        }
+                    } else {
+                        attrs.preferredRefreshRate = 90f
+                    }
+                }
+                com.recordingaudio.saz.model.AnimationPreset.BETTER -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) attrs.preferredDisplayModeId = 0
+                    attrs.preferredRefreshRate = 60f
+                }
+                com.recordingaudio.saz.model.AnimationPreset.SAVE_POWER -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) attrs.preferredDisplayModeId = 0
+                    attrs.preferredRefreshRate = 0f
+                }
+            }
+            window.attributes = attrs
+        }
+    }
+
     // Coordinated entrance transition after initial state loads (fade + subtle scale 0.96f -> 1.0f)
     val launchProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
     var bgReady by remember { mutableStateOf(false) }
@@ -725,10 +768,10 @@ private fun PulseCapRoot(
                             onRemoveCustomImage = { viewModel.removeCustomBackground() },
                             onUseCustomImage = { viewModel.setBackgroundTemplate(BackgroundTemplate.CUSTOM) },
                             onBlurChange = { viewModel.setBackgroundBlur(it) },
-                            onThemeColorChange = { enabled, hue, sat -> viewModel.setThemeColor(enabled, hue, sat) },
+                            onThemeColorChange = { enabled, hue, sat, value -> viewModel.setThemeColor(enabled, hue, sat, value) },
                             onSelectBoxColorPreset = { viewModel.setBoxColorPreset(it) },
                             onSelectBoxStyleTemplate = { viewModel.setBoxStyleTemplate(it) },
-                            onBoxCustomColorChange = { enabled, hue, sat -> viewModel.setBoxCustomColor(enabled, hue, sat) },
+                            onBoxCustomColorChange = { enabled, hue, sat, value -> viewModel.setBoxCustomColor(enabled, hue, sat, value) },
                             onBoxBlurChange = { viewModel.setBoxBlur(it) },
                             onSelectAnimation = { viewModel.setAnimationPreset(it) },
                             onToggleLowPerfVisualizer = { viewModel.setLowPerformanceVisualizer(it) },

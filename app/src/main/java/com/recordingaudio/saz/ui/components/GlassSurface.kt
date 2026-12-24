@@ -178,7 +178,11 @@ fun GlassContainer(
     val isStatic = boxStyle.template == BoxStyleTemplate.STATIC
     val isGlass = boxStyle.template == BoxStyleTemplate.GLASS
     val resolvedBlurRadius = blurRadius ?: boxBlurToDp(backdrop.boxBlur)
+    // Performance: run real-time GPU RenderEffect blur only on the floating liquid-glass dock
+    // (includeContentLayerInBlur = true). Regular cards use crisp translucent glass over the smooth
+    // matte gradient or already-blurred custom image, cutting 6-10 full-res GPU blur passes per frame.
     val supportsGpuBlur = enableRealTimeBlur &&
+        includeContentLayerInBlur &&
         !isStatic &&
         backdrop.useRealTimeBlur &&
         !backdrop.lowPerfMode &&
@@ -190,11 +194,7 @@ fun GlassContainer(
         boxStyle.useCustomBoxColor -> hsvToColor(
             boxStyle.boxHue,
             boxStyle.boxSaturation,
-            when {
-                isGlass -> 0.48f
-                isStatic -> (0.10f + backdrop.boxBlur * 0.22f).coerceIn(0.08f, 0.42f)
-                else -> 0.18f
-            }
+            boxStyle.boxValue.coerceIn(0f, 1f)
         )
         isGlass -> Color(0xFFFFFFFF)
         isStatic -> Color(0xFF1D1E22)
@@ -204,10 +204,10 @@ fun GlassContainer(
     val resolvedFill = fillColor ?: when {
         isStatic -> baseTint.copy(alpha = 1.0f)
         isGlass && supportsGpuBlur -> baseTint.copy(
-            alpha = if (boxStyle.useCustomBoxColor) 0.22f else 0.13f
+            alpha = if (boxStyle.useCustomBoxColor) 0.24f else 0.14f
         )
         isGlass -> baseTint.copy(
-            alpha = (if (boxStyle.useCustomBoxColor) 0.30f else 0.19f)
+            alpha = if (boxStyle.useCustomBoxColor) (0.28f + backdrop.boxBlur * 0.22f).coerceIn(0.22f, 0.55f) else (0.10f + backdrop.boxBlur * 0.16f).coerceIn(0.08f, 0.28f)
         )
         supportsGpuBlur -> {
             // Neutral translucent smoked fill (matches clean flat dark glass over ambient background glow)

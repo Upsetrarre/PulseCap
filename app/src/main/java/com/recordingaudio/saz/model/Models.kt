@@ -157,7 +157,7 @@ enum class AnimationPreset(
     val transitionDurationMs: Int,
     val reducedMotion: Boolean
 ) {
-    HIGH("High / Maximum", "90–120 FPS target", 16L, 260, false),
+    HIGH("High / Maximum", "90–120 FPS target", 11L, 240, false),
     BETTER("Better", "60 FPS target", 33L, 200, false),
     SAVE_POWER("Save Power", "30 FPS target", 66L, 100, true)
 }
@@ -267,6 +267,7 @@ data class VisualizationSettings(
     val useCustomColor: Boolean = false,
     val customHue: Float = 195f,
     val customSaturation: Float = 0.0f,
+    val customValue: Float = 0.98f,
     // Shared RoundBars VN preset settings (used by both Time-Domain & Stereo Waveform modes)
     val vnBarCount: Int = DEFAULT_VN_BAR_COUNT,
     val vnSensitivity: Float = DEFAULT_VN_SENSITIVITY,
@@ -376,9 +377,11 @@ data class UserSettings(
     val useCustomThemeColor: Boolean = false,
     val themeHue: Float = 199f,
     val themeSaturation: Float = 0.77f,
+    val themeValue: Float = 0.96f,
     val useCustomBoxColor: Boolean = false,
     val boxHue: Float = 220f,
     val boxSaturation: Float = 0.38f,
+    val boxValue: Float = 0.28f,
     val audioSourceMode: AudioSourceMode = AudioSourceMode.INTERNAL,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val animationPreset: AnimationPreset = AnimationPreset.BETTER,

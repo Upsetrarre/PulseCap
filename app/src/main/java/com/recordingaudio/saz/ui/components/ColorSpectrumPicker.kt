@@ -1,5 +1,10 @@
 package com.recordingaudio.saz.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -16,9 +21,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,16 +45,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.recordingaudio.saz.R
 import com.recordingaudio.saz.ui.theme.hsvToColor
 import kotlin.math.roundToInt
 
 /**
- * Reusable HSV Hue Spectrum + Saturation picker for independent Theme, Box, and Waveform color tuning.
+ * Collapsible HSV Hue + Saturation + Value (Black ↔ Bright/White) picker.
  *
- * Uses local immediate state + [rememberUpdatedState] inside gesture handlers so dragging
- * Hue never resets Saturation (and vice versa), and never snaps back to an initial value
- * while preferences persist asynchronously.
+ * Performance & UX guarantees:
+ * - Spectrum bars remain collapsed until the user explicitly taps "Selebihnya" / "More".
+ * - Dragging any bar updates ONLY local draft state inside this composable (zero global
+ *   theme recomposition or DataStore writes mid-drag).
+ * - Selected HSV values are committed ONLY when the user taps "Selesai" / "Done".
+ * - Tapping "Batal" / "Cancel" restores the previous saved color and closes the editor.
  */
 @Composable
 fun ColorSpectrumSection(
@@ -54,35 +67,31 @@ fun ColorSpectrumSection(
     enabled: Boolean,
     hue: Float,
     saturation: Float,
-    previewValue: Float = 0.92f,
+    value: Float = 0.96f,
     testTagPrefix: String,
     onToggleEnabled: (Boolean) -> Unit,
-    onColorChange: (hue: Float, saturation: Float) -> Unit,
+    onApplyColor: (hue: Float, saturation: Float, value: Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var localHue by remember { mutableFloatStateOf(hue.coerceIn(0f, 360f)) }
-    var localSat by remember { mutableFloatStateOf(saturation.coerceIn(0f, 1f)) }
-    var isDraggingHue by remember { mutableStateOf(false) }
-    var isDraggingSat by remember { mutableStateOf(false) }
-    val isDragging = isDraggingHue || isDraggingSat
+    var expanded by remember { mutableStateOf(false) }
+    var draftHue by remember { mutableFloatStateOf(hue.coerceIn(0f, 360f)) }
+    var draftSat by remember { mutableFloatStateOf(saturation.coerceIn(0f, 1f)) }
+    var draftVal by remember { mutableFloatStateOf(value.coerceIn(0f, 1f)) }
 
-    // Sync from upstream props only when the user isn't actively dragging a bar
-    LaunchedEffect(hue, isDragging) {
-        if (!isDragging) {
-            localHue = hue.coerceIn(0f, 360f)
-        }
-    }
-    LaunchedEffect(saturation, isDragging) {
-        if (!isDragging) {
-            localSat = saturation.coerceIn(0f, 1f)
+    // Keep draft aligned with committed upstream props whenever the editor is closed
+    LaunchedEffect(hue, saturation, value, expanded) {
+        if (!expanded) {
+            draftHue = hue.coerceIn(0f, 360f)
+            draftSat = saturation.coerceIn(0f, 1f)
+            draftVal = value.coerceIn(0f, 1f)
         }
     }
 
-    val currentHue by rememberUpdatedState(localHue)
-    val currentSat by rememberUpdatedState(localSat)
-    val currentOnColorChange by rememberUpdatedState(onColorChange)
+    val shownHue = if (expanded) draftHue else hue.coerceIn(0f, 360f)
+    val shownSat = if (expanded) draftSat else saturation.coerceIn(0f, 1f)
+    val shownVal = if (expanded) draftVal else value.coerceIn(0f, 1f)
+    val previewColor = hsvToColor(shownHue, shownSat, shownVal)
 
-    val previewColor = hsvToColor(localHue, localSat, previewValue)
     val hueBrush = remember {
         Brush.horizontalGradient(
             listOf(
@@ -96,11 +105,19 @@ fun ColorSpectrumSection(
             )
         )
     }
-    val satBrush = remember(localHue, previewValue) {
+    val satBrush = remember(draftHue, draftVal) {
         Brush.horizontalGradient(
             listOf(
-                hsvToColor(localHue, 0f, previewValue),
-                hsvToColor(localHue, 1f, previewValue)
+                hsvToColor(draftHue, 0f, draftVal.coerceAtLeast(0.05f)),
+                hsvToColor(draftHue, 1f, draftVal.coerceAtLeast(0.05f))
+            )
+        )
+    }
+    val valueBrush = remember(draftHue, draftSat) {
+        Brush.horizontalGradient(
+            listOf(
+                Color.Black,
+                hsvToColor(draftHue, draftSat, 1f)
             )
         )
     }
@@ -124,13 +141,14 @@ fun ColorSpectrumSection(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(22.dp)
+                            .size(24.dp)
                             .clip(CircleShape)
-                            .background(if (enabled) previewColor else Color.White.copy(alpha = 0.25f))
+                            .background(if (enabled || expanded) previewColor else Color.White.copy(alpha = 0.25f))
                             .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)), CircleShape)
                     )
                     Column {
@@ -140,8 +158,8 @@ fun ColorSpectrumSection(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = if (enabled) {
-                                "H ${localHue.roundToInt()}° · S ${(localSat * 100f).roundToInt()}%"
+                            text = if (enabled || expanded) {
+                                "H ${shownHue.roundToInt()}° · S ${(shownSat * 100f).roundToInt()}% · V ${(shownVal * 100f).roundToInt()}%"
                             } else {
                                 "Default"
                             },
@@ -152,45 +170,115 @@ fun ColorSpectrumSection(
                 }
                 Switch(
                     checked = enabled,
-                    onCheckedChange = onToggleEnabled,
+                    onCheckedChange = { next ->
+                        onToggleEnabled(next)
+                        if (!next) expanded = false
+                    },
                     modifier = Modifier.testTag("${testTagPrefix}_custom_color_switch")
                 )
             }
 
-            if (enabled) {
-                Text(
-                    text = "Spektrum Warna (Hue)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                SpectrumBar(
-                    fraction = (localHue / 360f).coerceIn(0f, 1f),
-                    brush = hueBrush,
-                    onDragStateChange = { dragging -> isDraggingHue = dragging },
-                    onFractionChange = { f ->
-                        val nextHue = (f * 360f).coerceIn(0f, 360f)
-                        localHue = nextHue
-                        currentOnColorChange(nextHue, currentSat)
-                    },
-                    modifier = Modifier.testTag("${testTagPrefix}_hue_bar")
-                )
+            if (!expanded) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = {
+                            draftHue = hue.coerceIn(0f, 360f)
+                            draftSat = saturation.coerceIn(0f, 1f)
+                            draftVal = value.coerceIn(0f, 1f)
+                            expanded = true
+                        },
+                        modifier = Modifier.testTag("${testTagPrefix}_color_more_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.color_spectrum_more),
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                }
+            }
 
-                Text(
-                    text = "Saturasi",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                SpectrumBar(
-                    fraction = localSat.coerceIn(0f, 1f),
-                    brush = satBrush,
-                    onDragStateChange = { dragging -> isDraggingSat = dragging },
-                    onFractionChange = { f ->
-                        val nextSat = f.coerceIn(0f, 1f)
-                        localSat = nextSat
-                        currentOnColorChange(currentHue, nextSat)
-                    },
-                    modifier = Modifier.testTag("${testTagPrefix}_saturation_bar")
-                )
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.color_spectrum_hue),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    SpectrumBar(
+                        fraction = (draftHue / 360f).coerceIn(0f, 1f),
+                        brush = hueBrush,
+                        onFractionChange = { f -> draftHue = (f * 360f).coerceIn(0f, 360f) },
+                        modifier = Modifier.testTag("${testTagPrefix}_hue_bar")
+                    )
+
+                    Text(
+                        text = stringResource(R.string.color_spectrum_saturation),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    SpectrumBar(
+                        fraction = draftSat.coerceIn(0f, 1f),
+                        brush = satBrush,
+                        onFractionChange = { f -> draftSat = f.coerceIn(0f, 1f) },
+                        modifier = Modifier.testTag("${testTagPrefix}_saturation_bar")
+                    )
+
+                    Text(
+                        text = stringResource(R.string.color_spectrum_value),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    SpectrumBar(
+                        fraction = draftVal.coerceIn(0f, 1f),
+                        brush = valueBrush,
+                        onFractionChange = { f -> draftVal = f.coerceIn(0f, 1f) },
+                        modifier = Modifier.testTag("${testTagPrefix}_value_bar")
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                draftHue = hue.coerceIn(0f, 360f)
+                                draftSat = saturation.coerceIn(0f, 1f)
+                                draftVal = value.coerceIn(0f, 1f)
+                                expanded = false
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("${testTagPrefix}_color_cancel_button")
+                        ) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
+                        Button(
+                            onClick = {
+                                onApplyColor(draftHue, draftSat, draftVal)
+                                expanded = false
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("${testTagPrefix}_color_done_button")
+                        ) {
+                            Text(stringResource(R.string.action_done))
+                        }
+                    }
+                }
             }
         }
     }
@@ -200,13 +288,11 @@ fun ColorSpectrumSection(
 private fun SpectrumBar(
     fraction: Float,
     brush: Brush,
-    onDragStateChange: (Boolean) -> Unit,
     onFractionChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val clamped = fraction.coerceIn(0f, 1f)
     val currentOnFractionChange by rememberUpdatedState(onFractionChange)
-    val currentOnDragStateChange by rememberUpdatedState(onDragStateChange)
 
     Box(
         modifier = modifier
@@ -222,13 +308,10 @@ private fun SpectrumBar(
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { start ->
-                        currentOnDragStateChange(true)
                         if (size.width > 0) {
                             currentOnFractionChange((start.x / size.width.toFloat()).coerceIn(0f, 1f))
                         }
                     },
-                    onDragEnd = { currentOnDragStateChange(false) },
-                    onDragCancel = { currentOnDragStateChange(false) },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         if (size.width > 0) {

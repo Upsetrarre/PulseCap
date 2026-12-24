@@ -25,6 +25,7 @@ data class BoxStyleState(
     val useCustomBoxColor: Boolean = false,
     val boxHue: Float = 220f,
     val boxSaturation: Float = 0.38f,
+    val boxValue: Float = 0.28f,
     val isLightPreset: Boolean = false
 )
 
@@ -90,7 +91,8 @@ fun resolveBoxSurface(
     template: BoxStyleTemplate = BoxStyleTemplate.SMOKED,
     useCustomBoxColor: Boolean = false,
     boxHue: Float = 220f,
-    boxSaturation: Float = 0.38f
+    boxSaturation: Float = 0.38f,
+    boxValue: Float = 0.28f
 ): BoxSurfacePalette {
     val b = brightness.coerceIn(MIN_BOX_BRIGHTNESS, MAX_BOX_BRIGHTNESS)
     val baseAlpha = when (template) {
@@ -100,11 +102,8 @@ fun resolveBoxSurface(
     }.coerceIn(0.12f, 1.0f)
 
     if (useCustomBoxColor) {
-        val raw = hsvToColor(boxHue, boxSaturation, if (template == BoxStyleTemplate.GLASS) 0.42f else 0.20f)
-        val adjusted = when (template) {
-            BoxStyleTemplate.STATIC -> hsvToColor(boxHue, boxSaturation, (0.10f + b * 0.24f).coerceIn(0.08f, 0.45f))
-            else -> raw
-        }
+        val safeVal = boxValue.coerceIn(0f, 1f)
+        val adjusted = hsvToColor(boxHue, boxSaturation, safeVal)
         val light = relativeLuminance(adjusted) > 0.52f
         val adjustedHigh = if (light) lerp(adjusted, Color.Black, 0.08f) else lerp(adjusted, Color.White, 0.12f)
         return BoxSurfacePalette(
@@ -284,11 +283,12 @@ fun PulseCapTheme(
         template = settings.boxStyleTemplate,
         useCustomBoxColor = settings.useCustomBoxColor,
         boxHue = settings.boxHue,
-        boxSaturation = settings.boxSaturation
+        boxSaturation = settings.boxSaturation,
+        boxValue = settings.boxValue
     )
 
     val customAccent = if (settings.useCustomThemeColor) {
-        hsvToColor(settings.themeHue, settings.themeSaturation, if (settings.backgroundTemplate.isLight) 0.72f else 0.96f)
+        hsvToColor(settings.themeHue, settings.themeSaturation, settings.themeValue.coerceIn(0f, 1f))
     } else {
         baseScheme.primary
     }
@@ -298,7 +298,12 @@ fun PulseCapTheme(
         baseScheme.onPrimary
     }
     val customContainer = if (settings.useCustomThemeColor) {
-        hsvToColor(settings.themeHue, (settings.themeSaturation * 0.8f).coerceIn(0f, 1f), if (settings.backgroundTemplate.isLight) 0.92f else 0.28f)
+        val containerV = if (settings.backgroundTemplate.isLight) {
+            (0.84f + settings.themeValue * 0.12f).coerceIn(0.25f, 0.96f)
+        } else {
+            (settings.themeValue * 0.34f).coerceIn(0.06f, 0.42f)
+        }
+        hsvToColor(settings.themeHue, (settings.themeSaturation * 0.8f).coerceIn(0f, 1f), containerV)
     } else {
         baseScheme.primaryContainer
     }
@@ -325,6 +330,7 @@ fun PulseCapTheme(
         useCustomBoxColor = settings.useCustomBoxColor,
         boxHue = settings.boxHue,
         boxSaturation = settings.boxSaturation,
+        boxValue = settings.boxValue,
         isLightPreset = !settings.useCustomBoxColor && settings.boxColorPreset.isLight
     )
 

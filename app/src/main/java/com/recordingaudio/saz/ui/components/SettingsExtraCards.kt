@@ -131,12 +131,13 @@ fun BoxStyleSettingsCard(
     useCustomBoxColor: Boolean = false,
     boxHue: Float = 220f,
     boxSaturation: Float = 0.38f,
+    boxValue: Float = 0.28f,
     isCustomBackground: Boolean = false,
     hasPendingChanges: Boolean = false,
     onSelectPreset: (BoxColorPreset) -> Unit,
     onSelectTemplate: (BoxStyleTemplate) -> Unit = {},
     onBrightnessChange: (Float) -> Unit,
-    onBoxCustomColorChange: (enabled: Boolean, hue: Float, saturation: Float) -> Unit = { _, _, _ -> },
+    onBoxCustomColorChange: (enabled: Boolean, hue: Float, saturation: Float, value: Float) -> Unit = { _, _, _, _ -> },
     onApply: () -> Unit = {},
     onCancel: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -156,13 +157,15 @@ fun BoxStyleSettingsCard(
         template = selectedTemplate,
         useCustomBoxColor = useCustomBoxColor,
         boxHue = boxHue,
-        boxSaturation = boxSaturation
+        boxSaturation = boxSaturation,
+        boxValue = boxValue
     )
     val previewBoxStyle = BoxStyleState(
         template = selectedTemplate,
         useCustomBoxColor = useCustomBoxColor,
         boxHue = boxHue,
         boxSaturation = boxSaturation,
+        boxValue = boxValue,
         isLightPreset = !useCustomBoxColor && selectedPreset.isLight
     )
 
@@ -306,13 +309,13 @@ fun BoxStyleSettingsCard(
                 enabled = useCustomBoxColor,
                 hue = boxHue,
                 saturation = boxSaturation,
-                previewValue = 0.65f,
+                value = boxValue,
                 testTagPrefix = "box",
                 onToggleEnabled = { enabled ->
-                    onBoxCustomColorChange(enabled, boxHue, boxSaturation)
+                    onBoxCustomColorChange(enabled, boxHue, boxSaturation, boxValue)
                 },
-                onColorChange = { hue, sat ->
-                    onBoxCustomColorChange(true, hue, sat)
+                onApplyColor = { hue, sat, value ->
+                    onBoxCustomColorChange(true, hue, sat, value)
                 }
             )
 

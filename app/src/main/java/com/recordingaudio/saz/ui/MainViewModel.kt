@@ -82,22 +82,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val themeEnabled: Boolean? = null,
         val themeHue: Float? = null,
         val themeSaturation: Float? = null,
+        val themeValue: Float? = null,
         val boxTemplate: BoxStyleTemplate? = null,
         val boxPreset: BoxColorPreset? = null,
         val boxCustomEnabled: Boolean? = null,
         val boxHue: Float? = null,
         val boxSaturation: Float? = null,
+        val boxValue: Float? = null,
         val visualization: VisualizationSettings? = null
     ) {
         fun applyTo(base: UserSettings): UserSettings = base.copy(
             useCustomThemeColor = themeEnabled ?: base.useCustomThemeColor,
             themeHue = themeHue ?: base.themeHue,
             themeSaturation = themeSaturation ?: base.themeSaturation,
+            themeValue = themeValue ?: base.themeValue,
             boxStyleTemplate = boxTemplate ?: base.boxStyleTemplate,
             boxColorPreset = boxPreset ?: base.boxColorPreset,
             useCustomBoxColor = boxCustomEnabled ?: base.useCustomBoxColor,
             boxHue = boxHue ?: base.boxHue,
             boxSaturation = boxSaturation ?: base.boxSaturation,
+            boxValue = boxValue ?: base.boxValue,
             visualization = visualization ?: base.visualization
         )
     }
@@ -441,15 +445,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 boxPreset = preset,
                 boxCustomEnabled = false,
                 boxHue = cur.boxHue,
-                boxSaturation = cur.boxSaturation
+                boxSaturation = cur.boxSaturation,
+                boxValue = cur.boxValue
             )
         }
         viewModelScope.launch {
             app.settingsRepository.setBoxColorPreset(preset)
-            app.settingsRepository.setBoxCustomColor(false, cur.boxHue, cur.boxSaturation)
+            app.settingsRepository.setBoxCustomColor(false, cur.boxHue, cur.boxSaturation, cur.boxValue)
             _colorOverride.update {
                 if (it.boxPreset == preset && it.boxCustomEnabled == false) {
-                    it.copy(boxPreset = null, boxCustomEnabled = null, boxHue = null, boxSaturation = null)
+                    it.copy(boxPreset = null, boxCustomEnabled = null, boxHue = null, boxSaturation = null, boxValue = null)
                 } else {
                     it
                 }
@@ -471,23 +476,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setThemeColor(enabled: Boolean, hue: Float, saturation: Float) {
+    fun setThemeColor(enabled: Boolean, hue: Float, saturation: Float, value: Float = 0.96f) {
         val safeHue = hue.coerceIn(0f, 360f)
         val safeSat = saturation.coerceIn(0f, 1f)
+        val safeVal = value.coerceIn(0f, 1f)
         _colorOverride.update {
             it.copy(
                 themeEnabled = enabled,
                 themeHue = safeHue,
-                themeSaturation = safeSat
+                themeSaturation = safeSat,
+                themeValue = safeVal
             )
         }
         themeWriteJob?.cancel()
         themeWriteJob = viewModelScope.launch {
-            delay(100L)
-            app.settingsRepository.setThemeColor(enabled, safeHue, safeSat)
+            delay(60L)
+            app.settingsRepository.setThemeColor(enabled, safeHue, safeSat, safeVal)
             _colorOverride.update {
-                if (it.themeEnabled == enabled && it.themeHue == safeHue && it.themeSaturation == safeSat) {
-                    it.copy(themeEnabled = null, themeHue = null, themeSaturation = null)
+                if (it.themeEnabled == enabled && it.themeHue == safeHue && it.themeSaturation == safeSat && it.themeValue == safeVal) {
+                    it.copy(themeEnabled = null, themeHue = null, themeSaturation = null, themeValue = null)
                 } else {
                     it
                 }
@@ -495,23 +502,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setBoxCustomColor(enabled: Boolean, hue: Float, saturation: Float) {
+    fun setBoxCustomColor(enabled: Boolean, hue: Float, saturation: Float, value: Float = 0.28f) {
         val safeHue = hue.coerceIn(0f, 360f)
         val safeSat = saturation.coerceIn(0f, 1f)
+        val safeVal = value.coerceIn(0f, 1f)
         _colorOverride.update {
             it.copy(
                 boxCustomEnabled = enabled,
                 boxHue = safeHue,
-                boxSaturation = safeSat
+                boxSaturation = safeSat,
+                boxValue = safeVal
             )
         }
         boxColorWriteJob?.cancel()
         boxColorWriteJob = viewModelScope.launch {
-            delay(100L)
-            app.settingsRepository.setBoxCustomColor(enabled, safeHue, safeSat)
+            delay(60L)
+            app.settingsRepository.setBoxCustomColor(enabled, safeHue, safeSat, safeVal)
             _colorOverride.update {
-                if (it.boxCustomEnabled == enabled && it.boxHue == safeHue && it.boxSaturation == safeSat) {
-                    it.copy(boxCustomEnabled = null, boxHue = null, boxSaturation = null)
+                if (it.boxCustomEnabled == enabled && it.boxHue == safeHue && it.boxSaturation == safeSat && it.boxValue == safeVal) {
+                    it.copy(boxCustomEnabled = null, boxHue = null, boxSaturation = null, boxValue = null)
                 } else {
                     it
                 }

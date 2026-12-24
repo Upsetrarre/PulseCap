@@ -18,6 +18,7 @@ import com.recordingaudio.saz.model.LogEntity
 import com.recordingaudio.saz.model.RecordingSnapshot
 import com.recordingaudio.saz.model.RecordingState
 import com.recordingaudio.saz.model.StorageInfo
+import com.recordingaudio.saz.model.UserSettings
 import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.model.WaveformScrollDirection
 import com.recordingaudio.saz.overlay.FloatingControlManager
@@ -30,6 +31,7 @@ import com.recordingaudio.saz.ui.components.clampParallaxOffset
 import com.recordingaudio.saz.ui.components.remapMotionAxes
 import com.recordingaudio.saz.ui.theme.MAX_BOX_BRIGHTNESS
 import com.recordingaudio.saz.ui.theme.MIN_BOX_BRIGHTNESS
+import com.recordingaudio.saz.ui.theme.hsvToColor
 import com.recordingaudio.saz.update.UpdateChecker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -882,5 +884,24 @@ class PulseCapCoreUnitTest {
         val intact = CrashHandler.truncateUtf8(multiByte, 5)
         assertEquals("abcé", String(intact, Charsets.UTF_8))
         assertEquals("abcédef", String(CrashHandler.truncateUtf8(multiByte, 100), Charsets.UTF_8))
+    }
+
+    @Test
+    fun highPresetTargetsNinetyFpsAndHsvValueSpansBlackToWhite() {
+        assertEquals(11L, AnimationPreset.HIGH.waveformIntervalMs)
+        val defaults = UserSettings()
+        assertTrue(defaults.themeValue in 0f..1f)
+        assertTrue(defaults.boxValue in 0f..1f)
+        assertTrue(defaults.visualization.customValue in 0f..1f)
+
+        val black = hsvToColor(hue = 198f, saturation = 0.8f, value = 0f)
+        assertEquals(0f, black.red, 0.0001f)
+        assertEquals(0f, black.green, 0.0001f)
+        assertEquals(0f, black.blue, 0.0001f)
+
+        val white = hsvToColor(hue = 198f, saturation = 0f, value = 1f)
+        assertEquals(1f, white.red, 0.0001f)
+        assertEquals(1f, white.green, 0.0001f)
+        assertEquals(1f, white.blue, 0.0001f)
     }
 }

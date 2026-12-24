@@ -79,15 +79,16 @@ fun MainWaveformVisualizer(
 ) {
     val isRoundBarsMode = visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM ||
         visualization.mode == VisualizationMode.STEREO_WAVEFORM
+    val customV = visualization.customValue.coerceIn(0f, 1f)
     val primaryColor = if (visualization.useCustomColor) {
-        hsvToColor(visualization.customHue, visualization.customSaturation, 0.98f)
+        hsvToColor(visualization.customHue, visualization.customSaturation, customV)
     } else if (isRoundBarsMode) {
         Color.White
     } else {
         Color(visualization.colorPreset.primaryHex)
     }
     val secondaryColor = if (visualization.useCustomColor) {
-        hsvToColor((visualization.customHue + 28f) % 360f, (visualization.customSaturation * 0.92f).coerceIn(0f, 1f), 0.95f)
+        hsvToColor((visualization.customHue + 28f) % 360f, (visualization.customSaturation * 0.92f).coerceIn(0f, 1f), (customV * 0.96f).coerceIn(0f, 1f))
     } else if (visualization.mode == VisualizationMode.STEREO_WAVEFORM) {
         Color.White.copy(alpha = 0.78f)
     } else if (isRoundBarsMode) {
@@ -266,7 +267,8 @@ fun MainWaveformVisualizer(
                             val maxBarHeight = size.height * 0.92f
 
                             for (i in 0 until count) {
-                                val rawAmp = if (showLiveSignal && i < sourceBars.size) {
+                                // Drain already-entered bars smoothly to flat dots when silence arrives
+                                val rawAmp = if (isCaptureActive && i < sourceBars.size) {
                                     sourceBars[i].coerceIn(0f, 1f)
                                 } else {
                                     0f
@@ -329,7 +331,8 @@ fun MainWaveformVisualizer(
 
                                 for (i in 0 until count) {
                                     val cx = i * slotW + slotW / 2f
-                                    val lAmp = if (showLiveSignal && i < srcL.size) srcL[i].coerceIn(0f, 1f) else 0f
+                                    // Drain already-entered stereo bars smoothly to flat dots when silence arrives
+                                    val lAmp = if (isCaptureActive && i < srcL.size) srcL[i].coerceIn(0f, 1f) else 0f
                                     if (lAmp <= 0.002f) {
                                         drawCircle(color = dotColorL, radius = dotRadius, center = Offset(cx, topLaneCy))
                                     } else {
@@ -342,7 +345,7 @@ fun MainWaveformVisualizer(
                                         )
                                     }
                                     if (!isMonoSource) {
-                                        val rAmp = if (showLiveSignal && i < srcR.size) srcR[i].coerceIn(0f, 1f) else 0f
+                                        val rAmp = if (isCaptureActive && i < srcR.size) srcR[i].coerceIn(0f, 1f) else 0f
                                         if (rAmp <= 0.002f) {
                                             drawCircle(color = dotColorR, radius = dotRadius, center = Offset(cx, bottomLaneCy))
                                         } else {

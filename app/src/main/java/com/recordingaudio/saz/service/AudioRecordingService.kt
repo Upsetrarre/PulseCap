@@ -294,7 +294,7 @@ class AudioRecordingService : Service() {
                 setFloatingWaveformVisible(visible)
             }
             ACTION_UPDATE_PREFERENCES -> {
-                waveformIntervalMs = intent?.getLongExtra(EXTRA_INTERVAL_MS, 33L)?.coerceIn(16L, 120L) ?: 33L
+                waveformIntervalMs = intent?.getLongExtra(EXTRA_INTERVAL_MS, 33L)?.coerceIn(11L, 120L) ?: 33L
                 lowPerfVisualizer = intent?.getBooleanExtra(EXTRA_LOW_PERF, false) ?: false
                 val presetName = intent?.getStringExtra(EXTRA_ANIMATION_PRESET)
                 val parsedPreset = presetName?.let { runCatching { AnimationPreset.valueOf(it) }.getOrNull() }
