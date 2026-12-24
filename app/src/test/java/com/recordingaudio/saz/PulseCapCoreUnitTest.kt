@@ -23,6 +23,7 @@ import com.recordingaudio.saz.model.WaveformScrollDirection
 import com.recordingaudio.saz.overlay.FloatingControlManager
 import com.recordingaudio.saz.storage.RecordingFileManager
 import android.view.Surface
+import com.recordingaudio.saz.ui.AppScreen
 import com.recordingaudio.saz.ui.components.MainWaveformDefaults
 import com.recordingaudio.saz.ui.components.MotionParallaxMath
 import com.recordingaudio.saz.ui.components.clampParallaxOffset
@@ -852,5 +853,34 @@ class PulseCapCoreUnitTest {
         val diag = CaptureDiagnostics()
         assertEquals(0L, diag.droppedEncoderChunks)
         assertEquals(3L, diag.copy(droppedEncoderChunks = 3L).droppedEncoderChunks)
+    }
+
+    @Test
+    fun appScreen_stateKeysAreUniqueAndNonBlankForSaveableStateProvider() {
+        val screens = listOf(
+            AppScreen.Home,
+            AppScreen.SavedAudio,
+            AppScreen.Settings,
+            AppScreen.Permissions,
+            AppScreen.Logs,
+            AppScreen.About
+        )
+        val keys = screens.map { it.stateKey }
+        assertTrue(keys.all { it.isNotBlank() })
+        assertEquals(screens.size, keys.toSet().size)
+    }
+
+    @Test
+    fun crashHandler_buildsValidDocumentsExportNameAndTruncatesUtf8Cleanly() {
+        val fileName = CrashHandler.buildCrashExportFileName(timestampMs = 0L)
+        assertEquals("audio_recording_crash_19700101_000000.log", fileName)
+        assertEquals("Documents/${LogManager.LOG_FOLDER_NAME}/", CrashHandler.PUBLIC_EXPORT_DISPLAY_PATH)
+
+        val multiByte = "abcédef".toByteArray(Charsets.UTF_8) // 'é' is 2 bytes at indices 3..4
+        val cutInsideChar = CrashHandler.truncateUtf8(multiByte, 4)
+        assertEquals("abc", String(cutInsideChar, Charsets.UTF_8))
+        val intact = CrashHandler.truncateUtf8(multiByte, 5)
+        assertEquals("abcé", String(intact, Charsets.UTF_8))
+        assertEquals("abcédef", String(CrashHandler.truncateUtf8(multiByte, 100), Charsets.UTF_8))
     }
 }

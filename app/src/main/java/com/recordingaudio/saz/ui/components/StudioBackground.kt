@@ -138,10 +138,19 @@ fun StudioBackground(
                 .then(
                     if (shouldRecordBg && backgroundLayer != null) {
                         Modifier.drawWithContent {
-                            backgroundLayer.record {
+                            if (size.width > 0f && size.height > 0f && !backgroundLayer.isReleased) {
+                                val recorded = runCatching {
+                                    backgroundLayer.record {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                    drawLayer(backgroundLayer)
+                                }.isSuccess
+                                if (!recorded) {
+                                    this@drawWithContent.drawContent()
+                                }
+                            } else {
                                 this@drawWithContent.drawContent()
                             }
-                            drawLayer(backgroundLayer)
                         }
                     } else {
                         Modifier

@@ -569,6 +569,8 @@ private fun PulseCapRoot(
                 !settings.lowPerformanceVisualizer &&
                 settings.boxStyleTemplate != BoxStyleTemplate.STATIC
 
+            val saveableStateHolder = rememberSaveableStateHolder()
+
             Box(modifier = Modifier.fillMaxSize()) {
                 // Scrollable content recorded into contentLayer so the floating liquid-glass dock blurs it in real time
                 Box(
@@ -577,10 +579,19 @@ private fun PulseCapRoot(
                         .then(
                             if (shouldRecordContent) {
                                 Modifier.drawWithContent {
-                                    contentLayer.record {
+                                    if (size.width > 0f && size.height > 0f && !contentLayer.isReleased) {
+                                        val recorded = runCatching {
+                                            contentLayer.record {
+                                                this@drawWithContent.drawContent()
+                                            }
+                                            drawLayer(contentLayer)
+                                        }.isSuccess
+                                        if (!recorded) {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                    } else {
                                         this@drawWithContent.drawContent()
                                     }
-                                    drawLayer(contentLayer)
                                 }
                             } else {
                                 Modifier
@@ -595,7 +606,6 @@ private fun PulseCapRoot(
                             translationY = (1f - p) * 12.dp.toPx()
                         }
                 ) {
-                    val saveableStateHolder = rememberSaveableStateHolder()
                     AnimatedContent(
                         targetState = currentScreen,
                         transitionSpec = {
@@ -638,7 +648,7 @@ private fun PulseCapRoot(
                                 )
                             )
                     ) { screen ->
-                        saveableStateHolder.SaveableStateProvider(key = screen) {
+                        saveableStateHolder.SaveableStateProvider(key = screen.stateKey) {
                         when (screen) {
                         AppScreen.Home -> {
                             val homeSnapshot by viewModel.recordingSnapshot.collectAsStateWithLifecycle()

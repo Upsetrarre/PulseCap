@@ -258,10 +258,17 @@ fun GlassContainer(
             val density = androidx.compose.ui.platform.LocalDensity.current
             val cachedBlurEffect = remember(resolvedBlurRadius, density) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val r = with(density) { resolvedBlurRadius.toPx().coerceAtLeast(1f) }
-                    RenderEffect
-                        .createBlurEffect(r, r, Shader.TileMode.CLAMP)
-                        .asComposeRenderEffect()
+                    val raw = with(density) { resolvedBlurRadius.toPx() }
+                    if (raw.isFinite()) {
+                        val r = raw.coerceAtLeast(1f)
+                        runCatching {
+                            RenderEffect
+                                .createBlurEffect(r, r, Shader.TileMode.CLAMP)
+                                .asComposeRenderEffect()
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
                 } else {
                     null
                 }
@@ -273,17 +280,18 @@ fun GlassContainer(
                         renderEffect = cachedBlurEffect
                     }
                     .drawBehind {
+                        if (size.width <= 0f || size.height <= 0f) return@drawBehind
                         val dx = backdrop.rootOrigin.x - selfOrigin.x
                         val dy = backdrop.rootOrigin.y - selfOrigin.y
                         translate(left = dx, top = dy) {
                             val bg = backdrop.backgroundLayer
-                            if (bg != null && bg.size.width > 0 && bg.size.height > 0) {
-                                drawLayer(bg)
+                            if (bg != null && !bg.isReleased && bg.size.width > 0 && bg.size.height > 0) {
+                                runCatching { drawLayer(bg) }
                             }
                             if (includeContentLayerInBlur) {
                                 val fg = backdrop.contentLayer
-                                if (fg != null && fg.size.width > 0 && fg.size.height > 0) {
-                                    drawLayer(fg)
+                                if (fg != null && !fg.isReleased && fg.size.width > 0 && fg.size.height > 0) {
+                                    runCatching { drawLayer(fg) }
                                 }
                             }
                         }

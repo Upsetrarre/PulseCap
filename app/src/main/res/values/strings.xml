@@ -88,7 +88,7 @@
     <string name="bug_report_copy">Copy Report</string>
     <string name="bug_report_logging_off_note">Developer logging is OFF. Enable it in Settings to record new runtime logs.</string>
 
-    <string name="crash_banner_title">Previous crash report saved locally</string>
+    <string name="crash_banner_title">Crash log exported to Documents/com.recordingaudio.saz/</string>
     <string name="crash_banner_action">Bug Report</string>
     <string name="crash_banner_dismiss">Dismiss</string>
 

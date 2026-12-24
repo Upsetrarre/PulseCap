@@ -1911,7 +1911,7 @@ private class FloatingWaveformView(context: Context) : View(context) {
                 // RoundBars VN preset: clean flat_dots idle state with no center guide line
                 val cy = h / 2f
                 val source = if (roundBars.isNotEmpty()) roundBars else bars
-                val count = if (source.isNotEmpty()) source.size else visualization.vnBarCount
+                val count = (if (source.isNotEmpty()) source.size else visualization.vnBarCount).coerceAtLeast(1)
                 val slotW = w / count.toFloat()
                 val baseW = TypedValue.applyDimension(
                     TypedValue.COMPLEX_UNIT_DIP,
@@ -1939,7 +1939,7 @@ private class FloatingWaveformView(context: Context) : View(context) {
                 val laneMaxH = if (isMono) h * 0.86f else h * 0.40f
                 val srcL = if (roundLeftBars.isNotEmpty()) roundLeftBars else leftBars
                 val srcR = if (roundRightBars.isNotEmpty()) roundRightBars else rightBars
-                val count = if (srcL.isNotEmpty()) srcL.size else visualization.vnBarCount
+                val count = (if (srcL.isNotEmpty()) srcL.size else visualization.vnBarCount).coerceAtLeast(1)
                 val slotW = w / count.toFloat()
                 val baseW = TypedValue.applyDimension(
                     TypedValue.COMPLEX_UNIT_DIP,

@@ -45,12 +45,31 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 sealed interface AppScreen {
-    data object Home : AppScreen
-    data object SavedAudio : AppScreen
-    data object Settings : AppScreen
-    data object Permissions : AppScreen
-    data object Logs : AppScreen
-    data object About : AppScreen
+    val stateKey: String
+
+    data object Home : AppScreen {
+        override val stateKey: String = "home"
+    }
+
+    data object SavedAudio : AppScreen {
+        override val stateKey: String = "saved_audio"
+    }
+
+    data object Settings : AppScreen {
+        override val stateKey: String = "settings"
+    }
+
+    data object Permissions : AppScreen {
+        override val stateKey: String = "permissions"
+    }
+
+    data object Logs : AppScreen {
+        override val stateKey: String = "logs"
+    }
+
+    data object About : AppScreen {
+        override val stateKey: String = "about"
+    }
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {

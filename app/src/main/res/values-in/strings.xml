@@ -88,7 +88,7 @@
     <string name="bug_report_copy">Salin Laporan</string>
     <string name="bug_report_logging_off_note">Log developer NONAKTIF. Aktifkan di Pengaturan untuk merekam log baru.</string>
 
-    <string name="crash_banner_title">Laporan crash sebelumnya tersimpan di perangkat</string>
+    <string name="crash_banner_title">Log crash otomatis diekspor ke Documents/com.recordingaudio.saz/</string>
     <string name="crash_banner_action">Laporan Bug</string>
     <string name="crash_banner_dismiss">Tutup</string>
 
