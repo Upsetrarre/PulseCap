@@ -130,22 +130,14 @@ class AudioSignalAnalyzer(
     private var vnLeftSmoothed = 0f
     private var vnRightSmoothed = 0f
 
-    // Dedicated Serato RGB 2048-pt FFT state (safe fallback to 1024 if memory constrained)
-    private var seratoFftSize: Int = allocateSeratoFftSize()
-    private var seratoWindow: FloatArray = buildHannWindow(seratoFftSize)
-    private var seratoReal: FloatArray = FloatArray(seratoFftSize)
-    private var seratoImag: FloatArray = FloatArray(seratoFftSize)
-    private var seratoLeftRing: FloatArray = FloatArray(seratoFftSize)
-    private var seratoRightRing: FloatArray = FloatArray(seratoFftSize)
-    private var seratoLeftBins: FloatArray = FloatArray(seratoFftSize / 2)
-    private var seratoRightBins: FloatArray = FloatArray(seratoFftSize / 2)
-    private var seratoRingPos: Int = 0
-    private var seratoLeftPeak: Float = SeratoRgbMath.PEAK_INIT
-    private var seratoRightPeak: Float = SeratoRgbMath.PEAK_INIT
+    // Dedicated Serato RGB phase-clean LR4 3-band crossover (180 Hz / 2600 Hz, 24 dB/oct)
+    private val seratoLeftRc = Serato3BandCrossover(sampleRate)
+    private val seratoRightRc = Serato3BandCrossover(sampleRate)
+    private var seratoLeftPeak: Float = SeratoRgbMath.RC_PEAK_INIT
+    private var seratoRightPeak: Float = SeratoRgbMath.RC_PEAK_INIT
     private var seratoSmoothedMono = FloatArray(3)
     private var seratoSmoothedLeft = FloatArray(3)
     private var seratoSmoothedRight = FloatArray(3)
-    val effectiveSeratoFftSize: Int get() = seratoFftSize
 
     private var avgChunkDurationMs: Float = (1024f * 1000f / sampleRate.coerceAtLeast(8000)).coerceIn(4f, 100f)
     private var hasChunkTiming: Boolean = false
@@ -283,13 +275,10 @@ class AudioSignalAnalyzer(
         vnRightLowHistory.fill(0f)
         vnRightMidHistory.fill(0f)
         vnRightHighHistory.fill(0f)
-        seratoLeftRing.fill(0f)
-        seratoRightRing.fill(0f)
-        seratoLeftBins.fill(0f)
-        seratoRightBins.fill(0f)
-        seratoRingPos = 0
-        seratoLeftPeak = SeratoRgbMath.PEAK_INIT
-        seratoRightPeak = SeratoRgbMath.PEAK_INIT
+        seratoLeftRc.reset()
+        seratoRightRc.reset()
+        seratoLeftPeak = SeratoRgbMath.RC_PEAK_INIT
+        seratoRightPeak = SeratoRgbMath.RC_PEAK_INIT
         seratoSmoothedMono.fill(0f)
         seratoSmoothedLeft.fill(0f)
         seratoSmoothedRight.fill(0f)
@@ -539,52 +528,51 @@ class AudioSignalAnalyzer(
         val orderedVnLeftHues = orderHistory(vnLeftHueHistory, activeScrollDirection)
         val orderedVnRightHues = orderHistory(vnRightHueHistory, activeScrollDirection)
 
-        // --- Serato RGB 3-band 2048-pt live analysis (mono + independent L/R) ---
+        // --- Serato RGB 3-band live 2-pole RC crossover (180 Hz / 2600 Hz, mono + independent L/R) ---
         if (activeFullColorEnabled) {
-            pushSeratoRingSamples(interleavedSamples, sampleCount, ch)
             val gate = if (activeVnSilenceThreshold > 0f) activeVnSilenceThreshold else SeratoRgbMath.NOISE_GATE
             val (atk, rel) = SeratoRgbMath.attackReleaseCoeffs(activeFullColorSmoothing)
 
+            val rawL = seratoLeftRc.processInterleaved(interleavedSamples, sampleCount, ch, 0)
             val leftActive = !allZero && leftRms >= gate
             val leftTarget = if (leftActive) {
-                val rawL = runSeratoBandFft(seratoLeftRing, seratoLeftBins)
                 val fm = maxOf(rawL.low, rawL.mid, rawL.high)
                 seratoLeftPeak = if (fm > seratoLeftPeak) {
                     seratoLeftPeak + (fm - seratoLeftPeak) * SeratoRgbMath.PEAK_ATTACK
                 } else {
-                    seratoLeftPeak + (max(SeratoRgbMath.PEAK_FLOOR, fm) - seratoLeftPeak) * SeratoRgbMath.PEAK_DECAY
+                    seratoLeftPeak + (max(SeratoRgbMath.RC_PEAK_FLOOR, fm) - seratoLeftPeak) * SeratoRgbMath.PEAK_DECAY
                 }
-                val norm = max(SeratoRgbMath.PEAK_FLOOR, seratoLeftPeak)
+                val norm = max(SeratoRgbMath.RC_PEAK_FLOOR, seratoLeftPeak)
                 SeratoRgbMath.BandLevels(
-                    low = SeratoRgbMath.softCap((rawL.low / norm) * 0.92f * SeratoRgbMath.DEFAULT_SENSITIVITY),
-                    mid = SeratoRgbMath.softCap((rawL.mid / norm) * 0.88f * SeratoRgbMath.DEFAULT_SENSITIVITY),
-                    high = SeratoRgbMath.softCap((rawL.high / norm) * 0.88f * SeratoRgbMath.DEFAULT_SENSITIVITY)
+                    low = SeratoRgbMath.softCap((rawL.low / norm) * SeratoRgbMath.RC_BAND_SCALE),
+                    mid = SeratoRgbMath.softCap((rawL.mid / norm) * SeratoRgbMath.RC_BAND_SCALE),
+                    high = SeratoRgbMath.softCap((rawL.high / norm) * SeratoRgbMath.RC_BAND_SCALE)
                 )
             } else {
-                seratoLeftPeak += (SeratoRgbMath.PEAK_INIT - seratoLeftPeak) * SeratoRgbMath.PEAK_IDLE_DECAY
+                seratoLeftPeak += (SeratoRgbMath.RC_PEAK_INIT - seratoLeftPeak) * SeratoRgbMath.PEAK_IDLE_DECAY
                 SeratoRgbMath.BandLevels(0f, 0f, 0f)
             }
 
             val rightTarget = if (ch < 2) {
                 leftTarget
             } else {
+                val rawR = seratoRightRc.processInterleaved(interleavedSamples, sampleCount, ch, 1)
                 val rightActive = !allZero && rightRms >= gate
                 if (rightActive) {
-                    val rawR = runSeratoBandFft(seratoRightRing, seratoRightBins)
                     val fm = maxOf(rawR.low, rawR.mid, rawR.high)
                     seratoRightPeak = if (fm > seratoRightPeak) {
                         seratoRightPeak + (fm - seratoRightPeak) * SeratoRgbMath.PEAK_ATTACK
                     } else {
-                        seratoRightPeak + (max(SeratoRgbMath.PEAK_FLOOR, fm) - seratoRightPeak) * SeratoRgbMath.PEAK_DECAY
+                        seratoRightPeak + (max(SeratoRgbMath.RC_PEAK_FLOOR, fm) - seratoRightPeak) * SeratoRgbMath.PEAK_DECAY
                     }
-                    val norm = max(SeratoRgbMath.PEAK_FLOOR, seratoRightPeak)
+                    val norm = max(SeratoRgbMath.RC_PEAK_FLOOR, seratoRightPeak)
                     SeratoRgbMath.BandLevels(
-                        low = SeratoRgbMath.softCap((rawR.low / norm) * 0.92f * SeratoRgbMath.DEFAULT_SENSITIVITY),
-                        mid = SeratoRgbMath.softCap((rawR.mid / norm) * 0.88f * SeratoRgbMath.DEFAULT_SENSITIVITY),
-                        high = SeratoRgbMath.softCap((rawR.high / norm) * 0.88f * SeratoRgbMath.DEFAULT_SENSITIVITY)
+                        low = SeratoRgbMath.softCap((rawR.low / norm) * SeratoRgbMath.RC_BAND_SCALE),
+                        mid = SeratoRgbMath.softCap((rawR.mid / norm) * SeratoRgbMath.RC_BAND_SCALE),
+                        high = SeratoRgbMath.softCap((rawR.high / norm) * SeratoRgbMath.RC_BAND_SCALE)
                     )
                 } else {
-                    seratoRightPeak += (SeratoRgbMath.PEAK_INIT - seratoRightPeak) * SeratoRgbMath.PEAK_IDLE_DECAY
+                    seratoRightPeak += (SeratoRgbMath.RC_PEAK_INIT - seratoRightPeak) * SeratoRgbMath.PEAK_IDLE_DECAY
                     SeratoRgbMath.BandLevels(0f, 0f, 0f)
                 }
             }
@@ -666,55 +654,6 @@ class AudioSignalAnalyzer(
             waveformRightBars = orderedRight,
             spectrumBars = outBars
         )
-    }
-
-    private fun allocateSeratoFftSize(): Int {
-        return try {
-            // Probe preferred 2048 allocation safely
-            FloatArray(SeratoRgbMath.PREFERRED_FFT_SIZE)
-            SeratoRgbMath.PREFERRED_FFT_SIZE
-        } catch (_: OutOfMemoryError) {
-            SeratoRgbMath.FALLBACK_FFT_SIZE
-        }
-    }
-
-    private fun pushSeratoRingSamples(interleavedSamples: ShortArray, sampleCount: Int, ch: Int) {
-        val frames = sampleCount / ch
-        val n = seratoFftSize
-        var pos = seratoRingPos
-        for (f in 0 until frames) {
-            val base = f * ch
-            val l = if (base < sampleCount) interleavedSamples[base] / 32768.0f else 0f
-            val r = if (ch >= 2 && base + 1 < sampleCount) interleavedSamples[base + 1] / 32768.0f else l
-            seratoLeftRing[pos] = l
-            seratoRightRing[pos] = r
-            pos++
-            if (pos >= n) pos = 0
-        }
-        seratoRingPos = pos
-    }
-
-    private fun runSeratoBandFft(ring: FloatArray, smoothedBins: FloatArray): SeratoRgbMath.BandLevels {
-        val n = seratoFftSize
-        val pos = seratoRingPos
-        for (i in 0 until n) {
-            val srcIdx = (pos + i) % n
-            seratoReal[i] = ring[srcIdx] * seratoWindow[i]
-            seratoImag[i] = 0f
-        }
-        computeFft(seratoReal, seratoImag)
-        val half = n / 2
-        val invScale = 4.0f / n.toFloat()
-        val binSmooth = SeratoRgbMath.BIN_SMOOTHING
-        val invSmooth = 1f - binSmooth
-        for (k in 1 until half) {
-            val re = seratoReal[k]
-            val im = seratoImag[k]
-            val mag = sqrt(re * re + im * im) * invScale
-            val norm = SeratoRgbMath.magnitudeToWebAudioNorm(mag)
-            smoothedBins[k] = smoothedBins[k] * binSmooth + norm * invSmooth
-        }
-        return SeratoRgbMath.extractRawBands(smoothedBins, n, sampleRate)
     }
 
     private fun smoothTriple(state: FloatArray, target: SeratoRgbMath.BandLevels, atk: Float, rel: Float) {

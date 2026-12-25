@@ -1007,41 +1007,113 @@ class PulseCapCoreUnitTest {
     }
 
     @Test
-    fun signalAnalyzer_fullColorPrefers2048FftAndSeparatesStereoBands() {
+    fun signalAnalyzer_fullColorRcCrossoverBalancesLowMidHighAndStereo() {
         val sampleRate = 48000
-        val analyzer = AudioSignalAnalyzer(
+        val frames = 1024
+
+        // 1. Stereo L=100 Hz (bass), R=6000 Hz (high)
+        val stereoAnalyzer = AudioSignalAnalyzer(
             sampleRate = sampleRate,
             channels = 2,
             barCount = 32,
-            fftSize = 1024, // intentionally smaller user Spectrum FFT
+            fftSize = 1024,
             fullColorEnabled = true,
             fullColorSmoothing = SeratoRgbMath.DEFAULT_SMOOTHING
         )
-        assertEquals(SeratoRgbMath.PREFERRED_FFT_SIZE, analyzer.effectiveSeratoFftSize)
-
-        // Feed 2 stereo chunks (2048 frames total) with bass (100 Hz) on LEFT and high (6000 Hz) on RIGHT
-        val frames = 1024
-        var last = analyzer.analyze(ShortArray(0), 0)
-        repeat(3) { chunk ->
+        var stereoLast = stereoAnalyzer.analyze(ShortArray(0), 0)
+        repeat(6) { chunk ->
             val pcm = ShortArray(frames * 2)
             for (i in 0 until frames) {
                 val n = chunk * frames + i
-                pcm[i * 2] = (sin(2.0 * PI * 100.0 * n / sampleRate) * 0.65 * 32767.0).toInt().toShort()
-                pcm[i * 2 + 1] = (sin(2.0 * PI * 6000.0 * n / sampleRate) * 0.65 * 32767.0).toInt().toShort()
+                pcm[i * 2] = (sin(2.0 * PI * 100.0 * n / sampleRate) * 0.55 * 32767.0).toInt().toShort()
+                pcm[i * 2 + 1] = (sin(2.0 * PI * 6000.0 * n / sampleRate) * 0.55 * 32767.0).toInt().toShort()
             }
-            last = analyzer.analyze(pcm, pcm.size, interpolate = true)
+            stereoLast = stereoAnalyzer.analyze(pcm, pcm.size, interpolate = true)
+        }
+        assertEquals(stereoLast.roundBars.size, stereoLast.roundBandLow.size)
+        assertEquals(stereoLast.roundBars.size, stereoLast.roundLeftBandLow.size)
+        assertEquals(stereoLast.roundBars.size, stereoLast.roundRightBandHigh.size)
+        assertTrue(
+            "Expected left (100 Hz) low > mid & high",
+            stereoLast.roundLeftBandLow.last() > stereoLast.roundLeftBandMid.last() &&
+                stereoLast.roundLeftBandLow.last() > stereoLast.roundLeftBandHigh.last()
+        )
+        assertTrue(
+            "Expected right (6000 Hz) high > mid & low",
+            stereoLast.roundRightBandHigh.last() > stereoLast.roundRightBandMid.last() &&
+                stereoLast.roundRightBandHigh.last() > stereoLast.roundRightBandLow.last()
+        )
+
+        // Helper to feed steady mono/stereo mix and inspect final band levels & gradient colors
+        fun runMix(sampleFn: (Int) -> Double): Triple<Float, Float, Float> {
+            val a = AudioSignalAnalyzer(
+                sampleRate = sampleRate,
+                channels = 2,
+                barCount = 32,
+                fftSize = 1024,
+                fullColorEnabled = true,
+                fullColorSmoothing = SeratoRgbMath.DEFAULT_SMOOTHING
+            )
+            var out = a.analyze(ShortArray(0), 0)
+            repeat(8) { chunk ->
+                val pcm = ShortArray(frames * 2)
+                for (i in 0 until frames) {
+                    val v = (sampleFn(chunk * frames + i).coerceIn(-1.0, 1.0) * 32767.0).toInt().toShort()
+                    pcm[i * 2] = v
+                    pcm[i * 2 + 1] = v
+                }
+                out = a.analyze(pcm, pcm.size, interpolate = true)
+            }
+            return Triple(out.roundBandLow.last(), out.roundBandMid.last(), out.roundBandHigh.last())
         }
 
-        assertEquals(last.roundBars.size, last.roundBandLow.size)
-        assertEquals(last.roundBars.size, last.roundLeftBandLow.size)
-        assertEquals(last.roundBars.size, last.roundRightBandHigh.size)
+        // 2. Kick only (65 Hz) -> low dominant, red tip
+        val (kL, kM, kH) = runMix { n -> 0.55 * sin(2.0 * PI * 65.0 * n / sampleRate) }
+        assertTrue("Kick should be low-dominant: L=$kL M=$kM H=$kH", kL > kM && kL > kH)
+        val kickGrad = SeratoRgbMath.computeGradientColors(kL, kM, kH)
+        val ktR = (kickGrad.tipArgb ushr 16) and 0xFF
+        val ktG = (kickGrad.tipArgb ushr 8) and 0xFF
+        val ktB = kickGrad.tipArgb and 0xFF
+        assertTrue("Kick tip must be red-dominant: R=$ktR G=$ktG B=$ktB", ktR > ktG && ktR > ktB)
 
-        val leftLow = last.roundLeftBandLow.last()
-        val leftHigh = last.roundLeftBandHigh.last()
-        val rightLow = last.roundRightBandLow.last()
-        val rightHigh = last.roundRightBandHigh.last()
+        // 3. Vocal / mid (600 + 1200 Hz) -> mid dominant, green core & tip
+        val (mL, mM, mH) = runMix { n ->
+            0.28 * sin(2.0 * PI * 600.0 * n / sampleRate) +
+                0.24 * sin(2.0 * PI * 1200.0 * n / sampleRate)
+        }
+        assertTrue("Vocal/mid should be mid-dominant: L=$mL M=$mM H=$mH", mM > mL && mM > mH)
+        val midGrad = SeratoRgbMath.computeGradientColors(mL, mM, mH)
+        val mcR = (midGrad.coreArgb ushr 16) and 0xFF
+        val mcG = (midGrad.coreArgb ushr 8) and 0xFF
+        val mcB = midGrad.coreArgb and 0xFF
+        assertTrue("Vocal/mid core must be green-dominant: R=$mcR G=$mcG B=$mcB", mcG > mcR)
 
-        assertTrue("Expected left (100 Hz) low=$leftLow > high=$leftHigh", leftLow > leftHigh)
-        assertTrue("Expected right (6000 Hz) high=$rightHigh > low=$rightLow", rightHigh > rightLow)
+        // 4. Hi-hat / treble (6000 Hz) -> high dominant, blue core
+        val (hL, hM, hH) = runMix { n -> 0.45 * sin(2.0 * PI * 6000.0 * n / sampleRate) }
+        assertTrue("Hi-hat should be high-dominant: L=$hL M=$hM H=$hH", hH > hM && hH > hL)
+        val hiGrad = SeratoRgbMath.computeGradientColors(hL, hM, hH)
+        val hcR = (hiGrad.coreArgb ushr 16) and 0xFF
+        val hcG = (hiGrad.coreArgb ushr 8) and 0xFF
+        val hcB = hiGrad.coreArgb and 0xFF
+        assertTrue("Hi-hat core must be blue-dominant: R=$hcR G=$hcG B=$hcB", hcB > hcR && hcB > hcG)
+
+        // 5. Vocal-lead + bass DJ verse -> must retain vibrant green core (G > R) even at HTML lowBoost=1.15
+        val (vL, vM, vH) = runMix { n ->
+            0.28 * sin(2.0 * PI * 70.0 * n / sampleRate) +
+                0.28 * sin(2.0 * PI * 650.0 * n / sampleRate) +
+                0.22 * sin(2.0 * PI * 1400.0 * n / sampleRate)
+        }
+        val verseGrad = SeratoRgbMath.computeGradientColors(vL, vM, vH)
+        val vcR = (verseGrad.coreArgb ushr 16) and 0xFF
+        val vcG = (verseGrad.coreArgb ushr 8) and 0xFF
+        val vcB = verseGrad.coreArgb and 0xFF
+        assertTrue(
+            "DJ vocal-lead+bass core must retain vibrant green (G > R): L=$vL M=$vM H=$vH core=($vcR,$vcG,$vcB)",
+            vcG > vcR
+        )
+
+        // 6. Upper bass (140 Hz) must stay strictly low-dominant (no subtractive RC phase leak into mid)
+        val (b140L, b140M, b140H) = runMix { n -> 0.55 * sin(2.0 * PI * 140.0 * n / sampleRate) }
+        assertTrue("140 Hz upper bass must stay low-dominant: L=$b140L M=$b140M H=$b140H", b140L > b140M && b140L > b140H)
     }
 }

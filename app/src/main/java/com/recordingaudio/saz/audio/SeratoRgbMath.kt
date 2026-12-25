@@ -1,5 +1,6 @@
 package com.recordingaudio.saz.audio
 
+import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.log10
 import kotlin.math.max
@@ -12,8 +13,8 @@ import kotlin.math.sqrt
  * Pure JVM implementation of the Serato RGB 3-band spectral color pipeline
  * calibrated directly from waveform-dj-serato_b0b1e10e.html:
  * - Palette: Low #FF1C30, Mid #1AE076, High #18A8FF
- * - Bands: Low <= 180 Hz, Mid <= 2600 Hz, High <= 14500 Hz
- * - Web Audio default dB normalization (-100 dB .. -30 dB) for RMS+Peak parity
+ * - 2-pole RC time-domain crossover (180 Hz / 2600 Hz) for linear RMS band energy
+ *   without Web Audio log-dB bass clipping or FFT bin-count imbalance
  * - Power contrast weighting + lowBoost + purifyColor floor cut (62%)
  * - Vertical 3-stop gradient colors: tip (bass-pulled) -> core (treble-pulled) -> tip
  */
@@ -62,6 +63,9 @@ object SeratoRgbMath {
     const val NOISE_GATE = 0.01f
     const val PEAK_INIT = 0.55f
     const val PEAK_FLOOR = 0.28f
+    const val RC_PEAK_INIT = 0.25f
+    const val RC_PEAK_FLOOR = 0.08f
+    const val RC_BAND_SCALE = 0.96f
     const val PEAK_ATTACK = 0.22f
     const val PEAK_DECAY = 0.008f
     const val PEAK_IDLE_DECAY = 0.01f
@@ -227,5 +231,109 @@ object SeratoRgbMath {
         val atk = min(0.95f, (1f - smoothF) * 1.5f)
         val rel = max(0.08f, (1f - smoothF) * 0.6f)
         return atk to rel
+    }
+}
+
+/**
+ * Phase-clean Linkwitz-Riley 4th-order (24 dB/oct) 3-band crossover using cascaded
+ * Butterworth biquads (Q = 0.7071): Low <= 180 Hz, Mid 180..2600 Hz, High > 2600 Hz.
+ * Avoids both Web Audio log-dB bass clipping and the subtractive 2-pole RC phase leak
+ * (where 100-140 Hz bass incorrectly bled higher into mid than low).
+ */
+class Serato3BandCrossover(sampleRate: Int) {
+    private val safeSr = sampleRate.coerceAtLeast(8000).toDouble()
+    private val lpLow1 = Biquad(isHighPass = false, SeratoRgbMath.LOW_MAX_HZ, safeSr)
+    private val lpLow2 = Biquad(isHighPass = false, SeratoRgbMath.LOW_MAX_HZ, safeSr)
+    private val hpLow1 = Biquad(isHighPass = true, SeratoRgbMath.LOW_MAX_HZ, safeSr)
+    private val hpLow2 = Biquad(isHighPass = true, SeratoRgbMath.LOW_MAX_HZ, safeSr)
+    private val lpMid1 = Biquad(isHighPass = false, SeratoRgbMath.MID_MAX_HZ, safeSr)
+    private val lpMid2 = Biquad(isHighPass = false, SeratoRgbMath.MID_MAX_HZ, safeSr)
+    private val hpHigh1 = Biquad(isHighPass = true, SeratoRgbMath.MID_MAX_HZ, safeSr)
+    private val hpHigh2 = Biquad(isHighPass = true, SeratoRgbMath.MID_MAX_HZ, safeSr)
+
+    fun reset() {
+        lpLow1.reset(); lpLow2.reset()
+        hpLow1.reset(); hpLow2.reset()
+        lpMid1.reset(); lpMid2.reset()
+        hpHigh1.reset(); hpHigh2.reset()
+    }
+
+    fun processInterleaved(
+        interleavedSamples: ShortArray,
+        sampleCount: Int,
+        channels: Int,
+        channelIndex: Int
+    ): SeratoRgbMath.BandLevels {
+        val ch = channels.coerceAtLeast(1)
+        val chIdx = channelIndex.coerceIn(0, ch - 1)
+        val frames = sampleCount / ch
+        if (frames <= 0) return SeratoRgbMath.BandLevels(0f, 0f, 0f)
+
+        var sumLow = 0.0
+        var sumMid = 0.0
+        var sumHigh = 0.0
+
+        for (f in 0 until frames) {
+            val idx = f * ch + chIdx
+            val sample = if (idx < sampleCount) interleavedSamples[idx] / 32768.0 else 0.0
+
+            val lowBand = lpLow2.step(lpLow1.step(sample))
+            val aboveLow = hpLow2.step(hpLow1.step(sample))
+            val midBand = lpMid2.step(lpMid1.step(aboveLow))
+            val highBand = hpHigh2.step(hpHigh1.step(aboveLow))
+
+            sumLow += lowBand * lowBand
+            sumMid += midBand * midBand
+            sumHigh += highBand * highBand
+        }
+
+        val count = frames.toDouble()
+        return SeratoRgbMath.BandLevels(
+            low = sqrt(sumLow / count).toFloat(),
+            mid = sqrt(sumMid / count).toFloat(),
+            high = sqrt(sumHigh / count).toFloat()
+        )
+    }
+
+    private class Biquad(isHighPass: Boolean, cutoffHz: Double, sampleRate: Double) {
+        private val b0: Double
+        private val b1: Double
+        private val b2: Double
+        private val a1: Double
+        private val a2: Double
+        private var x1 = 0.0
+        private var x2 = 0.0
+        private var y1 = 0.0
+        private var y2 = 0.0
+
+        init {
+            val safeFc = cutoffHz.coerceIn(20.0, sampleRate * 0.45)
+            val w0 = 2.0 * PI * safeFc / sampleRate
+            val cw = kotlin.math.cos(w0)
+            val sw = kotlin.math.sin(w0)
+            val alpha = sw / (2.0 * 0.7071067811865476)
+            val a0 = 1.0 + alpha
+            if (isHighPass) {
+                b0 = (1.0 + cw) * 0.5 / a0
+                b1 = -(1.0 + cw) / a0
+                b2 = (1.0 + cw) * 0.5 / a0
+            } else {
+                b0 = (1.0 - cw) * 0.5 / a0
+                b1 = (1.0 - cw) / a0
+                b2 = (1.0 - cw) * 0.5 / a0
+            }
+            a1 = -2.0 * cw / a0
+            a2 = (1.0 - alpha) / a0
+        }
+
+        fun reset() {
+            x1 = 0.0; x2 = 0.0; y1 = 0.0; y2 = 0.0
+        }
+
+        fun step(x: Double): Double {
+            val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1; x1 = x; y2 = y1; y1 = y
+            return y
+        }
     }
 }
