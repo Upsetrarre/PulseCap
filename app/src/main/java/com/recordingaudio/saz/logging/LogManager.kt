@@ -79,6 +79,9 @@ class LogManager(
             return
         }
         val ts = System.currentTimeMillis()
+        val uid = Process.myUid()
+        val pid = Process.myPid()
+        val tid = Process.myTid()
         val sanitizedComp = component.take(40)
         val sanitizedMsg = message.take(1200)
         val logTag = "PulseCap/$sanitizedComp"
@@ -96,7 +99,10 @@ class LogManager(
                         timestampMs = ts,
                         severity = severity.label,
                         component = sanitizedComp,
-                        message = sanitizedMsg
+                        message = sanitizedMsg,
+                        uid = uid,
+                        pid = pid,
+                        tid = tid
                     )
                 )
                 logDao.trimTo(MAX_LOG_ENTRIES)
@@ -130,7 +136,7 @@ class LogManager(
 
     suspend fun buildPlainText(): String {
         val entries = logDao.getAllOrdered()
-        return formatLogsAsText(entries)
+        return formatLogsAsText(entries, fallbackUid = Process.myUid(), fallbackPid = Process.myPid())
     }
 
     /**
@@ -291,10 +297,51 @@ class LogManager(
             return sb.toString()
         }
 
-        fun formatLogsAsText(entries: List<LogEntity>): String {
-            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+        fun severityCode(severity: String): String = when (severity.uppercase(Locale.US)) {
+            "ERROR" -> "E"
+            "WARN", "WARNING" -> "W"
+            "INFO" -> "I"
+            "DEBUG" -> "D"
+            "VERBOSE" -> "V"
+            else -> severity.firstOrNull()?.uppercaseChar()?.toString() ?: "I"
+        }
+
+        fun formatSingleLogLine(
+            entry: LogEntity,
+            fallbackUid: Int = 0,
+            fallbackPid: Int = 0,
+            timeZone: TimeZone? = null
+        ): String {
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).apply {
+                if (timeZone != null) this.timeZone = timeZone
+            }
+            return formatSingleLogLineWithFormatter(entry, fmt, fallbackUid, fallbackPid)
+        }
+
+        private fun formatSingleLogLineWithFormatter(
+            entry: LogEntity,
+            fmt: SimpleDateFormat,
+            fallbackUid: Int,
+            fallbackPid: Int
+        ): String {
+            val uid = if (entry.uid > 0) entry.uid else fallbackUid
+            val pid = if (entry.pid > 0) entry.pid else fallbackPid
+            val tid = if (entry.tid > 0) entry.tid else pid
+            val level = severityCode(entry.severity)
+            return "[${fmt.format(Date(entry.timestampMs))} Uid(value=$uid):$pid:$tid $level/${entry.component}]${entry.message}"
+        }
+
+        fun formatLogsAsText(
+            entries: List<LogEntity>,
+            fallbackUid: Int = 0,
+            fallbackPid: Int = 0,
+            timeZone: TimeZone? = null
+        ): String {
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).apply {
+                if (timeZone != null) this.timeZone = timeZone
+            }
             return entries.joinToString("\n") { e ->
-                "[${fmt.format(Date(e.timestampMs))}] [${e.severity}] [${e.component}] ${e.message}"
+                formatSingleLogLineWithFormatter(e, fmt, fallbackUid, fallbackPid)
             }
         }
 

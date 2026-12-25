@@ -8,12 +8,15 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.recordingaudio.saz.BuildConfig
 import com.recordingaudio.saz.PulseCapApplication
+import com.recordingaudio.saz.data.PresetJsonCodec
+import com.recordingaudio.saz.data.PresetValidationResult
 import com.recordingaudio.saz.logging.BugReportGenerator
 import com.recordingaudio.saz.logging.CrashHandler
 import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.AudioQualityPreset
 import com.recordingaudio.saz.model.AudioSourceMode
+import com.recordingaudio.saz.ui.components.PresetStatusFeedback
 import com.recordingaudio.saz.model.BackgroundTemplate
 import com.recordingaudio.saz.model.BoxColorPreset
 import com.recordingaudio.saz.model.BoxStyleTemplate
@@ -28,6 +31,7 @@ import com.recordingaudio.saz.model.RecordingState
 import com.recordingaudio.saz.model.ScalePreset
 import com.recordingaudio.saz.model.StorageInfo
 import com.recordingaudio.saz.model.UpdateCheckResult
+import com.recordingaudio.saz.model.UpdateDownloadState
 import com.recordingaudio.saz.model.UserSettings
 import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.service.AudioRecordingService
@@ -156,11 +160,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateState = MutableStateFlow(UpdateCheckResult(currentVersion = BuildConfig.VERSION_NAME))
     val updateState: StateFlow<UpdateCheckResult> = _updateState.asStateFlow()
 
+    private val _updateDownloadState = MutableStateFlow(UpdateDownloadState())
+    val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState.asStateFlow()
+
+    private var updateDownloadJob: Job? = null
+
     private val _storageInfo = MutableStateFlow(StorageInfo())
     val storageInfo: StateFlow<StorageInfo> = _storageInfo.asStateFlow()
 
     private val _pendingCrashReport = MutableStateFlow<String?>(null)
     val pendingCrashReport: StateFlow<String?> = _pendingCrashReport.asStateFlow()
+
+    private val _hasPresetBackup = MutableStateFlow(false)
+    val hasPresetBackup: StateFlow<Boolean> = _hasPresetBackup.asStateFlow()
+
+    private val _presetFeedback = MutableStateFlow<PresetStatusFeedback?>(null)
+    val presetFeedback: StateFlow<PresetStatusFeedback?> = _presetFeedback.asStateFlow()
 
     var hasAttemptedAutoPreview: Boolean = false
     var userDeclinedProjection: Boolean = false
@@ -172,6 +187,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _codecCapabilities.value = app.encoderManager.probeCapabilities()
                 _storageInfo.value = app.fileManager.getStorageInfo()
                 _pendingCrashReport.value = CrashHandler.readLastCrash(app)
+                _hasPresetBackup.value = app.settingsRepository.hasPresetBackup()
             }
         }
         refreshPermissions()
@@ -546,6 +562,107 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setEnableUpdateDownload(enabled: Boolean) {
+        viewModelScope.launch {
+            app.settingsRepository.setEnableUpdateDownload(enabled)
+        }
+        if (!enabled) {
+            cancelUpdateDownload()
+            _updateDownloadState.value = UpdateDownloadState()
+        }
+    }
+
+    fun downloadUpdateApk(onReadyToInstall: (File) -> Unit = {}) {
+        val current = _updateState.value
+        val apkUrl = current.apkAssetUrl
+        val apkName = current.apkAssetName
+        if (apkUrl.isNullOrBlank() || apkName.isNullOrBlank()) {
+            _updateDownloadState.value = UpdateDownloadState(
+                errorMessage = "No APK asset found in the latest GitHub release."
+            )
+            return
+        }
+        if (_updateDownloadState.value.isDownloading) return
+
+        updateDownloadJob?.cancel()
+        _updateDownloadState.value = UpdateDownloadState(
+            isDownloading = true,
+            progress = 0f,
+            totalBytes = current.apkAssetSizeBytes,
+            statusMessage = "Downloading $apkName…"
+        )
+        updateDownloadJob = viewModelScope.launch {
+            val result = UpdateChecker.downloadAndVerifyUpdateApk(
+                context = app,
+                downloadUrl = apkUrl,
+                fileName = apkName,
+                expectedSizeBytes = current.apkAssetSizeBytes,
+                expectedSha256 = current.apkSha256,
+                currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                onProgress = { read, total ->
+                    val pct = if (total > 0L) (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    _updateDownloadState.value = _updateDownloadState.value.copy(
+                        isDownloading = true,
+                        progress = pct,
+                        downloadedBytes = read,
+                        totalBytes = total
+                    )
+                }
+            )
+            result.onSuccess { downloaded ->
+                val canInstall = UpdateChecker.canInstallPackages(app)
+                app.logManager.log(
+                    LogSeverity.INFO,
+                    "Updater",
+                    "Downloaded & verified APK ${downloaded.savedDocumentLocation} (v${downloaded.archiveVersionName}, code=${downloaded.archiveVersionCode})"
+                )
+                _updateDownloadState.value = UpdateDownloadState(
+                    isDownloading = false,
+                    progress = 1f,
+                    downloadedBytes = downloaded.cacheFile.length(),
+                    totalBytes = downloaded.cacheFile.length(),
+                    statusMessage = "Saved to ${downloaded.savedDocumentLocation}",
+                    readyApkPath = downloaded.cacheFile.absolutePath,
+                    savedDocumentLocation = downloaded.savedDocumentLocation,
+                    needsInstallPermission = !canInstall
+                )
+                if (canInstall) {
+                    onReadyToInstall(downloaded.cacheFile)
+                } else {
+                    _toastMessage.value = "Allow 'Install unknown apps' to finish updating."
+                }
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) {
+                    _updateDownloadState.value = UpdateDownloadState(statusMessage = "Download cancelled")
+                } else {
+                    app.logManager.logException("Updater", "APK update download failed", err)
+                    _updateDownloadState.value = UpdateDownloadState(
+                        isDownloading = false,
+                        errorMessage = err.message ?: "APK download failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        if (_updateDownloadState.value.isDownloading) {
+            _updateDownloadState.value = UpdateDownloadState(statusMessage = "Download cancelled")
+        }
+    }
+
+    fun refreshInstallPermissionFlag() {
+        val state = _updateDownloadState.value
+        if (state.readyApkPath != null) {
+            val canInstall = UpdateChecker.canInstallPackages(app)
+            if (state.needsInstallPermission == canInstall) {
+                _updateDownloadState.value = state.copy(needsInstallPermission = !canInstall)
+            }
+        }
+    }
+
     @Volatile
     private var latestEditedRepo: String? = null
 
@@ -822,6 +939,159 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             app.logManager.clearAll()
             _toastMessage.value = "Local logs cleared"
+        }
+    }
+
+    fun exportPresetToUri(destUri: Uri) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val current = settings.value
+                val json = PresetJsonCodec.exportToJson(
+                    settings = current,
+                    appVersion = BuildConfig.VERSION_NAME
+                )
+                app.contentResolver.openOutputStream(destUri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                } ?: throw java.io.IOException("Tidak dapat membuka lokasi tujuan file.")
+                app.logManager.log(LogSeverity.INFO, "Preset", "Exported preset JSON (schema v${PresetJsonCodec.CURRENT_SCHEMA_VERSION})")
+                val msg = "Preset disimpan ke JSON (skema v${PresetJsonCodec.CURRENT_SCHEMA_VERSION})."
+                _presetFeedback.value = PresetStatusFeedback(
+                    isError = false,
+                    title = msg
+                )
+                _toastMessage.value = msg
+            }.onFailure { err ->
+                app.logManager.logException("Preset", "Failed exporting preset JSON", err)
+                val msg = "Ekspor preset gagal: ${err.message ?: "error tidak dikenal"}"
+                _presetFeedback.value = PresetStatusFeedback(isError = true, title = msg)
+                _toastMessage.value = msg
+            }
+        }
+    }
+
+    fun importPresetFromUri(srcUri: Uri) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val rawJson = runCatching {
+                val input = app.contentResolver.openInputStream(srcUri)
+                    ?: throw java.io.IOException("Tidak dapat membaca file yang dipilih.")
+                input.use { stream ->
+                    val maxBytes = PresetJsonCodec.MAX_IMPORT_BYTES
+                    val buffer = ByteArray(4096)
+                    val out = java.io.ByteArrayOutputStream()
+                    var total = 0
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) {
+                            throw IllegalArgumentException("Ukuran file melebihi batas aman (maks 256 KB).")
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                    out.toString(Charsets.UTF_8.name())
+                }
+            }.getOrElse { err ->
+                app.logManager.logException("Preset", "Failed reading preset JSON", err)
+                val msg = err.message ?: "Gagal membaca file preset."
+                _presetFeedback.value = PresetStatusFeedback(
+                    isError = true,
+                    title = msg,
+                    details = listOf("Preset lama tetap aman dan tidak berubah.")
+                )
+                _toastMessage.value = msg
+                return@launch
+            }
+
+            val fallback = PresetJsonCodec.fromUserSettings(settings.value)
+            when (val validation = PresetJsonCodec.parseAndValidate(rawJson, fallback = fallback)) {
+                is PresetValidationResult.Invalid -> {
+                    app.logManager.log(LogSeverity.WARN, "Preset", "Rejected invalid preset JSON: ${validation.reason}")
+                    _presetFeedback.value = PresetStatusFeedback(
+                        isError = true,
+                        title = validation.reason,
+                        details = validation.details
+                    )
+                    _toastMessage.value = validation.reason
+                }
+
+                is PresetValidationResult.Valid -> {
+                    app.settingsRepository.applyPresetWithBackup(
+                        payload = validation.payload,
+                        sourceSchemaVersion = validation.sourceSchemaVersion,
+                        migratedFromVersion = validation.migratedFromVersion,
+                        warnings = validation.warnings,
+                        appVersion = BuildConfig.VERSION_NAME
+                    ).onSuccess { result ->
+                        themeWriteJob?.cancel()
+                        boxColorWriteJob?.cancel()
+                        visWriteJob?.cancel()
+                        _colorOverride.value = LiveColorOverride()
+                        AudioRecordingService.applyVisualizationSettingsImmediate(result.applied.visualization)
+                        notifyServicePreferences(result.applied.animationPreset, result.applied.lowPerformanceVisualizer)
+                        if (recordingSnapshot.value.isCaptureActive ||
+                            recordingSnapshot.value.isOverlayVisible ||
+                            recordingSnapshot.value.isFloatingWaveformVisible
+                        ) {
+                            runCatching {
+                                app.startService(
+                                    Intent(app, AudioRecordingService::class.java).apply {
+                                        action = AudioRecordingService.ACTION_UPDATE_VISUALIZATION
+                                    }
+                                )
+                            }
+                        }
+                        _hasPresetBackup.value = app.settingsRepository.hasPresetBackup()
+                        val title = if (result.migratedFromVersion != null) {
+                            "Preset diimpor & dimigrasikan (v${result.migratedFromVersion} → v${PresetJsonCodec.CURRENT_SCHEMA_VERSION})."
+                        } else {
+                            "Preset berhasil diimpor (v${result.sourceSchemaVersion})."
+                        }
+                        val details = buildList {
+                            if (result.backupSaved) add("Backup preset sebelumnya disimpan otomatis.")
+                            addAll(result.warnings.take(4))
+                        }
+                        _presetFeedback.value = PresetStatusFeedback(
+                            isError = false,
+                            title = title,
+                            details = details
+                        )
+                        _toastMessage.value = title
+                        app.logManager.log(LogSeverity.INFO, "Preset", title)
+                    }.onFailure { err ->
+                        app.logManager.logException("Preset", "Failed applying preset JSON; rolled back", err)
+                        val msg = "Gagal menerapkan preset; preset lama dipulihkan."
+                        _presetFeedback.value = PresetStatusFeedback(
+                            isError = true,
+                            title = msg,
+                            details = listOf(err.message ?: "Write error")
+                        )
+                        _toastMessage.value = msg
+                    }
+                }
+            }
+        }
+    }
+
+    fun restoreLastPresetBackup() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            app.settingsRepository.restoreLastPresetBackup(BuildConfig.VERSION_NAME)
+                .onSuccess { result ->
+                    themeWriteJob?.cancel()
+                    boxColorWriteJob?.cancel()
+                    visWriteJob?.cancel()
+                    _colorOverride.value = LiveColorOverride()
+                    AudioRecordingService.applyVisualizationSettingsImmediate(result.applied.visualization)
+                    notifyServicePreferences(result.applied.animationPreset, result.applied.lowPerformanceVisualizer)
+                    val msg = "Backup preset sebelumnya dipulihkan."
+                    _presetFeedback.value = PresetStatusFeedback(isError = false, title = msg)
+                    _toastMessage.value = msg
+                    app.logManager.log(LogSeverity.INFO, "Preset", msg)
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Gagal memulihkan backup preset."
+                    _presetFeedback.value = PresetStatusFeedback(isError = true, title = msg)
+                    _toastMessage.value = msg
+                }
         }
     }
 

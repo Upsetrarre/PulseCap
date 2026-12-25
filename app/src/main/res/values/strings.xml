@@ -43,6 +43,13 @@
     <string name="settings_updates_up_to_date">You are on the latest version</string>
     <string name="settings_updates_available">New version available: %1$s</string>
     <string name="settings_updates_checking">Checking GitHub Releases…</string>
+    <string name="settings_updates_enable_download">Enable update download (APK)</string>
+    <string name="settings_updates_enable_download_note">Downloads latest APK to Documents/release/ and opens your installer handler</string>
+    <string name="settings_updates_download_apk">Download &amp; Install APK</string>
+    <string name="settings_updates_redownload_apk">Re-download APK</string>
+    <string name="settings_updates_downloading">Downloading…</string>
+    <string name="settings_updates_allow_install">Allow Unknown App Installs</string>
+    <string name="settings_updates_install_now">Install Now</string>
     <string name="settings_about_title">About Audio Recording</string>
     <string name="settings_about_subtitle">Credits, repository attribution, license, and version</string>
     <string name="settings_permissions_title">Application Permissions</string>
@@ -86,6 +93,9 @@
     <string name="bug_report_share_zip">Share .zip</string>
     <string name="bug_report_share_txt">Share .txt</string>
     <string name="bug_report_copy">Copy Report</string>
+    <string name="logs_copy_all">Copy All Log</string>
+    <string name="cd_copy_single_log">Copy log entry</string>
+    <string name="logs_long_press_hint">Long press a log entry to copy it</string>
     <string name="bug_report_logging_off_note">Developer logging is OFF. Enable it in Settings to record new runtime logs.</string>
 
     <string name="crash_banner_title">Crash log exported to Documents/com.recordingaudio.saz/</string>
@@ -145,4 +155,11 @@
     <string name="dev_logging_confirm_title">Are you sure?</string>
     <string name="dev_logging_confirm_body">Enabling debug logging records local technical logs (capped at 2 MB) and may increase storage and battery usage. Turn it on only when diagnosing an issue.</string>
     <string name="dev_logging_confirm_yes">Yes, I understand</string>
+
+    <string name="preset_io_title">Preset Backup (JSON)</string>
+    <string name="preset_io_subtitle">Export or import preset settings (schema v%1$d, v1 compatible)</string>
+    <string name="preset_io_privacy_note">Exports preset preferences only — no recordings, logs, local paths, or sensitive data.</string>
+    <string name="preset_io_export">Export JSON</string>
+    <string name="preset_io_import">Import JSON</string>
+    <string name="preset_io_restore_backup">Restore Previous Preset</string>
 </resources>

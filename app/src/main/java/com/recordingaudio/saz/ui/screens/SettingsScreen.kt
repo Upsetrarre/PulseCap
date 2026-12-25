@@ -76,6 +76,7 @@ import com.recordingaudio.saz.model.BoxColorPreset
 import com.recordingaudio.saz.model.BoxStyleTemplate
 import com.recordingaudio.saz.model.ScalePreset
 import com.recordingaudio.saz.model.UpdateCheckResult
+import com.recordingaudio.saz.model.UpdateDownloadState
 import com.recordingaudio.saz.model.UserSettings
 import com.recordingaudio.saz.model.VisualizationSettings
 import com.recordingaudio.saz.ui.components.AudioVisualizationSettingsCard
@@ -86,6 +87,8 @@ import com.recordingaudio.saz.ui.components.GlassAnimatedPopupDialog
 import com.recordingaudio.saz.ui.components.GlassCard
 import com.recordingaudio.saz.ui.components.GlassDefaults
 import com.recordingaudio.saz.ui.components.LanguageSettingsCard
+import com.recordingaudio.saz.ui.components.PresetBackupSettingsCard
+import com.recordingaudio.saz.ui.components.PresetStatusFeedback
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
 import com.recordingaudio.saz.ui.theme.SignalCoral
 import kotlin.math.abs
@@ -119,13 +122,24 @@ fun SettingsScreen(
     onToggleFloatingWaveform: (Boolean) -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onToggleEnableUpdateDownload: (Boolean) -> Unit = {},
     onSaveUpdateRepo: (String) -> Unit,
     onCheckForUpdates: () -> Unit,
+    updateDownloadState: UpdateDownloadState = UpdateDownloadState(),
+    onDownloadUpdateApk: () -> Unit = {},
+    onCancelUpdateDownload: () -> Unit = {},
+    onInstallReadyApk: () -> Unit = {},
+    onOpenInstallPermission: () -> Unit = {},
     onOpenReleaseUrl: (String) -> Unit,
     onToggleDeveloperLogging: (Boolean) -> Unit = {},
     onOpenPermissions: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenAbout: () -> Unit,
+    hasPresetBackup: Boolean = false,
+    presetFeedback: PresetStatusFeedback? = null,
+    onExportPresetJson: () -> Unit = {},
+    onImportPresetJson: () -> Unit = {},
+    onRestorePresetBackup: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -760,6 +774,17 @@ fun SettingsScreen(
                 }
             }
 
+            // Preset JSON Export / Import (strict allowlist + validation + auto-backup)
+            item(key = "preset_backup") {
+                PresetBackupSettingsCard(
+                    hasBackup = hasPresetBackup,
+                    statusFeedback = presetFeedback,
+                    onExportJson = onExportPresetJson,
+                    onImportJson = onImportPresetJson,
+                    onRestoreBackup = onRestorePresetBackup
+                )
+            }
+
             // 3.5 Permissions Manager
             item(key = "permissions_nav") {
                 NavigationSettingsRow(
@@ -775,11 +800,18 @@ fun SettingsScreen(
             item(key = "github_updates") {
                 GitHubUpdatesSettingsCard(
                     autoCheckEnabled = settings.autoCheckUpdates,
+                    enableUpdateDownload = settings.enableUpdateDownload,
                     repoSlug = settings.updateRepo,
                     updateResult = updateResult,
+                    downloadState = updateDownloadState,
                     onToggleAutoCheck = onToggleAutoCheckUpdates,
+                    onToggleEnableDownload = onToggleEnableUpdateDownload,
                     onSaveRepo = onSaveUpdateRepo,
                     onCheckNow = onCheckForUpdates,
+                    onDownloadUpdate = onDownloadUpdateApk,
+                    onCancelDownload = onCancelUpdateDownload,
+                    onInstallReadyApk = onInstallReadyApk,
+                    onOpenInstallPermission = onOpenInstallPermission,
                     onOpenReleaseUrl = onOpenReleaseUrl
                 )
             }

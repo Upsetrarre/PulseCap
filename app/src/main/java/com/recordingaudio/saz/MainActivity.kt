@@ -13,6 +13,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.view.Display
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
@@ -74,6 +75,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.recordingaudio.saz.data.PresetJsonCodec
 import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.AudioSourceMode
 import com.recordingaudio.saz.model.BackgroundTemplate
@@ -95,6 +97,7 @@ import com.recordingaudio.saz.ui.components.isSystemReducedMotionEnabled
 import com.recordingaudio.saz.ui.components.rememberSystemReducedMotion
 import com.recordingaudio.saz.ui.screens.AboutScreen
 import com.recordingaudio.saz.ui.screens.HomeScreen
+import com.recordingaudio.saz.logging.LogManager
 import com.recordingaudio.saz.ui.screens.LogsScreen
 import com.recordingaudio.saz.ui.screens.PermissionsScreen
 import com.recordingaudio.saz.ui.screens.SavedAudioScreen
@@ -190,8 +193,11 @@ private fun PulseCapRoot(
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val toastMsg by viewModel.toastMessage.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val updateDownloadState by viewModel.updateDownloadState.collectAsStateWithLifecycle()
     val storageInfo by viewModel.storageInfo.collectAsStateWithLifecycle()
     val pendingCrash by viewModel.pendingCrashReport.collectAsStateWithLifecycle()
+    val hasPresetBackup by viewModel.hasPresetBackup.collectAsStateWithLifecycle()
+    val presetFeedback by viewModel.presetFeedback.collectAsStateWithLifecycle()
 
     // Guarantee splash never stalls longer than 900ms even on slow storage
     LaunchedEffect(Unit) {
@@ -466,6 +472,19 @@ private fun PulseCapRoot(
         }
     }
 
+    // SAF launchers for JSON preset export & import (zero storage permissions)
+    val exportPresetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { destUri ->
+        destUri?.let { viewModel.exportPresetToUri(it) }
+    }
+
+    val importPresetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { srcUri ->
+        srcUri?.let { viewModel.importPresetFromUri(it) }
+    }
+
     // Trigger capture if launched from floating bubble Start button (supports singleTop & cold launch)
     var handledTriggerToken by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(startTriggerToken) {
@@ -484,6 +503,31 @@ private fun PulseCapRoot(
             activity.startActivity(viewIntent)
         }.onFailure { err ->
             scope.launch { snackbarHostState.showSnackbar("Unable to open link: ${err.message}") }
+        }
+    }
+
+    fun openInstallPermissionSettings() {
+        runCatching {
+            activity.startActivity(UpdateChecker.createInstallUnknownAppsIntent(activity))
+        }.onFailure { err ->
+            scope.launch { snackbarHostState.showSnackbar("Unable to open install settings: ${err.message}") }
+        }
+    }
+
+    fun launchApkInstaller(apkFile: java.io.File) {
+        if (!UpdateChecker.canInstallPackages(activity)) {
+            viewModel.refreshInstallPermissionFlag()
+            openInstallPermissionSettings()
+            scope.launch {
+                snackbarHostState.showSnackbar("Enable 'Install unknown apps', then tap Install Now.")
+            }
+            return
+        }
+        viewModel.refreshInstallPermissionFlag()
+        runCatching {
+            activity.startActivity(UpdateChecker.createInstallerIntent(activity, apkFile))
+        }.onFailure { err ->
+            scope.launch { snackbarHostState.showSnackbar("No installer app found: ${err.message}") }
         }
     }
 
@@ -807,13 +851,38 @@ private fun PulseCapRoot(
                                 viewModel.openPermissionSettings(PermissionManager.ID_OVERLAY)
                             },
                             onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
+                            onToggleEnableUpdateDownload = { viewModel.setEnableUpdateDownload(it) },
                             onSaveUpdateRepo = { viewModel.setUpdateRepo(it) },
                             onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                            updateDownloadState = updateDownloadState,
+                            onDownloadUpdateApk = {
+                                viewModel.downloadUpdateApk(onReadyToInstall = { apkFile ->
+                                    launchApkInstaller(apkFile)
+                                })
+                            },
+                            onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
+                            onInstallReadyApk = {
+                                updateDownloadState.readyApkPath?.let { path ->
+                                    launchApkInstaller(java.io.File(path))
+                                }
+                            },
+                            onOpenInstallPermission = { openInstallPermissionSettings() },
                             onOpenReleaseUrl = { openReleaseUrl(it) },
                             onToggleDeveloperLogging = { viewModel.setDeveloperLoggingEnabled(it) },
                             onOpenPermissions = { viewModel.navigateTo(AppScreen.Permissions) },
                             onOpenLogs = { viewModel.navigateTo(AppScreen.Logs) },
-                            onOpenAbout = { viewModel.navigateTo(AppScreen.About) }
+                            onOpenAbout = { viewModel.navigateTo(AppScreen.About) },
+                            hasPresetBackup = hasPresetBackup,
+                            presetFeedback = presetFeedback,
+                            onExportPresetJson = {
+                                exportPresetLauncher.launch(PresetJsonCodec.buildExportFileName())
+                            },
+                            onImportPresetJson = {
+                                importPresetLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            onRestorePresetBackup = {
+                                viewModel.restoreLastPresetBackup()
+                            }
                         )
 
                         AppScreen.Permissions -> PermissionsScreen(
@@ -846,6 +915,18 @@ private fun PulseCapRoot(
                                     val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("Audio Recording Logs", text))
                                     snackbarHostState.showSnackbar("Logs copied to clipboard")
+                                }
+                            },
+                            onCopySingleLog = { entry ->
+                                scope.launch {
+                                    val line = LogManager.formatSingleLogLine(
+                                        entry = entry,
+                                        fallbackUid = Process.myUid(),
+                                        fallbackPid = Process.myPid()
+                                    )
+                                    val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Audio Recording Log Entry", line))
+                                    snackbarHostState.showSnackbar("Log copied to clipboard")
                                 }
                             },
                             onExportCsv = {

@@ -101,6 +101,7 @@ class SettingsRepository(context: Context) {
         val VIS_VN_SILENCE_THRESHOLD = floatPreferencesKey("vis_vn_silence_threshold")
         val VIS_VN_SMOOTHING = floatPreferencesKey("vis_vn_smoothing")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val ENABLE_UPDATE_DOWNLOAD = booleanPreferencesKey("enable_update_download")
         val UPDATE_REPO = stringPreferencesKey("update_repo")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
         val LATEST_KNOWN_VERSION = stringPreferencesKey("latest_known_version")
@@ -153,6 +154,7 @@ class SettingsRepository(context: Context) {
                 waveformPosY = prefs[Keys.WAVEFORM_POS_Y] ?: -1,
                 lowPerformanceVisualizer = prefs[Keys.LOW_PERF_VISUALIZER] ?: false,
                 autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+                enableUpdateDownload = prefs[Keys.ENABLE_UPDATE_DOWNLOAD] ?: false,
                 updateRepo = prefs[Keys.UPDATE_REPO]
                     ?.trim()
                     ?.takeIf { it.isNotBlank() && !it.equals("Upsetrarre/Unknown", ignoreCase = true) }
@@ -437,6 +439,10 @@ class SettingsRepository(context: Context) {
         context.pulseCapDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
     }
 
+    suspend fun setEnableUpdateDownload(enabled: Boolean) {
+        context.pulseCapDataStore.edit { it[Keys.ENABLE_UPDATE_DOWNLOAD] = enabled }
+    }
+
     suspend fun setUpdateRepo(repo: String) {
         val cleaned = repo.trim()
         val normalized = if (cleaned.isEmpty() || cleaned.equals("Upsetrarre/Unknown", ignoreCase = true)) {
@@ -459,8 +465,195 @@ class SettingsRepository(context: Context) {
         context.pulseCapDataStore.edit { it[Keys.DEVELOPER_LOGGING_ENABLED] = enabled }
     }
 
+    private fun presetBackupFile(): File = File(context.filesDir, PRESET_BACKUP_FILE_NAME)
+
+    fun hasPresetBackup(): Boolean {
+        val f = presetBackupFile()
+        return f.exists() && f.length() in 1L..PresetJsonCodec.MAX_IMPORT_BYTES.toLong()
+    }
+
+    /**
+     * Atomically backs up current preset settings (both in memory and to app-private storage)
+     * before applying a validated [PresetPayload]. On any write error, rolls back to the backup
+     * so the previous preset is never lost or partially overwritten.
+     */
+    suspend fun applyPresetWithBackup(
+        payload: PresetPayload,
+        sourceSchemaVersion: Int,
+        migratedFromVersion: Int?,
+        warnings: List<String>,
+        appVersion: String
+    ): Result<PresetImportResult> = withContext(Dispatchers.IO) {
+        val previousSnapshot = getCurrent()
+        val previousPayload = PresetJsonCodec.fromUserSettings(previousSnapshot)
+        val backupSaved = runCatching {
+            val backupJson = PresetJsonCodec.exportPayloadToJson(previousPayload, appVersion = appVersion)
+            val target = presetBackupFile()
+            val temp = File(context.filesDir, "${PRESET_BACKUP_FILE_NAME}.tmp")
+            FileOutputStream(temp).use { out ->
+                out.write(backupJson.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            true
+        }.getOrDefault(false)
+
+        try {
+            context.pulseCapDataStore.edit { prefs ->
+                applyPresetToPrefs(prefs, payload)
+            }
+            Result.success(
+                PresetImportResult(
+                    applied = payload,
+                    sourceSchemaVersion = sourceSchemaVersion,
+                    migratedFromVersion = migratedFromVersion,
+                    warnings = warnings,
+                    backupSaved = backupSaved
+                )
+            )
+        } catch (t: Throwable) {
+            runCatching {
+                context.pulseCapDataStore.edit { prefs ->
+                    applyPresetToPrefs(prefs, previousPayload)
+                }
+            }
+            Result.failure(t)
+        }
+    }
+
+    suspend fun restoreLastPresetBackup(appVersion: String): Result<PresetImportResult> = withContext(Dispatchers.IO) {
+        val file = presetBackupFile()
+        if (!file.exists() || file.length() <= 0L) {
+            return@withContext Result.failure(IOException("Tidak ada backup preset sebelumnya."))
+        }
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrElse {
+            return@withContext Result.failure(it)
+        }
+        val fallback = PresetJsonCodec.fromUserSettings(getCurrent())
+        when (val validated = PresetJsonCodec.parseAndValidate(raw, fallback = fallback)) {
+            is PresetValidationResult.Invalid -> Result.failure(IllegalArgumentException(validated.reason))
+            is PresetValidationResult.Valid -> {
+                try {
+                    context.pulseCapDataStore.edit { prefs ->
+                        applyPresetToPrefs(prefs, validated.payload)
+                    }
+                    Result.success(
+                        PresetImportResult(
+                            applied = validated.payload,
+                            sourceSchemaVersion = validated.sourceSchemaVersion,
+                            migratedFromVersion = validated.migratedFromVersion,
+                            warnings = validated.warnings,
+                            backupSaved = true
+                        )
+                    )
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+            }
+        }
+    }
+
+    private fun applyPresetToPrefs(prefs: androidx.datastore.preferences.core.MutablePreferences, payload: PresetPayload) {
+        val safeTemplate = if (payload.backgroundTemplate == BackgroundTemplate.CUSTOM) {
+            BackgroundTemplate.CLEAN
+        } else {
+            payload.backgroundTemplate
+        }
+        prefs[Keys.BACKGROUND_TEMPLATE] = safeTemplate.name
+        prefs[Keys.BACKGROUND_BLUR] = payload.backgroundBlurPercent.coerceIn(0, 100)
+        prefs[Keys.BOX_STYLE_TEMPLATE] = payload.boxStyleTemplate.name
+        prefs[Keys.BOX_COLOR_PRESET] = payload.boxColorPreset.name
+        prefs[Keys.BOX_BLUR] = payload.boxBlur.coerceIn(0.01f, 1.0f)
+        prefs[Keys.USE_CUSTOM_THEME_COLOR] = payload.useCustomThemeColor
+        prefs[Keys.THEME_HUE] = payload.themeHue.coerceIn(0f, 360f)
+        prefs[Keys.THEME_SATURATION] = payload.themeSaturation.coerceIn(0f, 1f)
+        prefs[Keys.THEME_VALUE] = payload.themeValue.coerceIn(0f, 1f)
+        prefs[Keys.USE_CUSTOM_BOX_COLOR] = payload.useCustomBoxColor
+        prefs[Keys.BOX_HUE] = payload.boxHue.coerceIn(0f, 360f)
+        prefs[Keys.BOX_SATURATION] = payload.boxSaturation.coerceIn(0f, 1f)
+        prefs[Keys.BOX_VALUE] = payload.boxValue.coerceIn(0f, 1f)
+        prefs[Keys.AUDIO_SOURCE_MODE] = payload.audioSourceMode.name
+        prefs[Keys.AUDIO_QUALITY] = payload.audioQualityPreset.name
+        prefs[Keys.ANIMATION_PRESET] = payload.animationPreset.name
+        prefs[Keys.LOW_PERF_VISUALIZER] = payload.lowPerformanceVisualizer
+        prefs[Keys.SCALE_PRESET] = payload.scalePreset.name
+        prefs[Keys.APP_ICON_SCALE] = payload.appIconScale.coerceIn(0.70f, 1.40f)
+        prefs[Keys.AUDIO_ICON_SCALE] = payload.audioIconScale.coerceIn(0.70f, 1.40f)
+        prefs[Keys.FONT_SCALE] = payload.fontScale.coerceIn(0.70f, 1.35f)
+        prefs[Keys.UI_ELEMENT_SCALE] = payload.uiElementScale.coerceIn(0.70f, 1.40f)
+
+        val vis = payload.visualization
+        val safeMin = vis.freqMinHz.coerceIn(20, 2000)
+        val safeMax = vis.freqMaxHz.coerceIn(maxOf(2000, safeMin + 200), 24000)
+        val safeFft = if (vis.fftSize in VisualizationSettings.ALLOWED_FFT_SIZES) vis.fftSize else 1024
+        prefs[Keys.VIS_MODE] = vis.mode.name
+        prefs[Keys.VIS_SCROLL_DIR] = vis.scrollDirection.name
+        prefs[Keys.VIS_WAVE_WINDOW_MS] = vis.waveformWindowMs.coerceIn(
+            VisualizationSettings.MIN_WINDOW_MS,
+            VisualizationSettings.MAX_WINDOW_MS
+        )
+        prefs[Keys.VIS_FFT_SIZE] = safeFft
+        prefs[Keys.VIS_FREQ_MIN] = safeMin
+        prefs[Keys.VIS_FREQ_MAX] = safeMax
+        prefs[Keys.VIS_FREQ_UNIT] = vis.frequencyUnit.name
+        prefs[Keys.VIS_SPECTRUM_BARS] = vis.spectrumBarCount.coerceIn(16, 64)
+        prefs[Keys.VIS_SPECTRUM_SMOOTH] = vis.spectrumSmoothing.coerceIn(0f, 0.95f)
+        prefs[Keys.VIS_WAVE_THICKNESS] = vis.waveformThickness.coerceIn(0.5f, 1.8f)
+        prefs[Keys.VIS_WAVE_SCALE] = vis.waveformAmplitudeScale.coerceIn(0.5f, 2.5f)
+        prefs[Keys.VIS_COLOR] = vis.colorPreset.name
+        prefs[Keys.VIS_BG_OPACITY] = vis.backgroundOpacity.coerceIn(0.10f, 0.95f)
+        prefs[Keys.VIS_USE_CUSTOM_COLOR] = vis.useCustomColor
+        prefs[Keys.VIS_FULL_COLOR_MODE] = vis.fullColorMode
+        prefs[Keys.VIS_FULL_COLOR_CONTRAST] = vis.fullColorContrast.coerceIn(
+            VisualizationSettings.MIN_FULL_COLOR_CONTRAST,
+            VisualizationSettings.MAX_FULL_COLOR_CONTRAST
+        )
+        prefs[Keys.VIS_FULL_COLOR_LOW_BOOST] = vis.fullColorLowBoost.coerceIn(
+            VisualizationSettings.MIN_FULL_COLOR_LOW_BOOST,
+            VisualizationSettings.MAX_FULL_COLOR_LOW_BOOST
+        )
+        prefs[Keys.VIS_FULL_COLOR_SMOOTHING] = vis.fullColorSmoothing.coerceIn(
+            VisualizationSettings.MIN_FULL_COLOR_SMOOTHING,
+            VisualizationSettings.MAX_FULL_COLOR_SMOOTHING
+        )
+        prefs[Keys.VIS_CUSTOM_HUE] = vis.customHue.coerceIn(0f, 360f)
+        prefs[Keys.VIS_CUSTOM_SATURATION] = vis.customSaturation.coerceIn(0f, 1f)
+        prefs[Keys.VIS_CUSTOM_VALUE] = vis.customValue.coerceIn(0f, 1f)
+        prefs[Keys.VIS_VN_BAR_COUNT] = vis.vnBarCount.coerceIn(
+            VisualizationSettings.MIN_VN_BAR_COUNT,
+            VisualizationSettings.MAX_VN_BAR_COUNT
+        )
+        prefs[Keys.VIS_VN_SENSITIVITY] = vis.vnSensitivity.coerceIn(
+            VisualizationSettings.MIN_VN_SENSITIVITY,
+            VisualizationSettings.MAX_VN_SENSITIVITY
+        )
+        prefs[Keys.VIS_VN_BAR_WIDTH_PX] = vis.vnBarWidthPx.coerceIn(
+            VisualizationSettings.MIN_VN_BAR_WIDTH_PX,
+            VisualizationSettings.MAX_VN_BAR_WIDTH_PX
+        )
+        prefs[Keys.VIS_VN_SCROLL_SPEED] = vis.vnScrollSpeed.coerceIn(
+            VisualizationSettings.MIN_VN_SCROLL_SPEED,
+            VisualizationSettings.MAX_VN_SCROLL_SPEED
+        )
+        prefs[Keys.VIS_VN_SILENCE_THRESHOLD] = vis.vnSilenceThreshold.coerceIn(
+            VisualizationSettings.MIN_VN_SILENCE_THRESHOLD,
+            VisualizationSettings.MAX_VN_SILENCE_THRESHOLD
+        )
+        prefs[Keys.VIS_VN_SMOOTHING] = vis.vnSmoothing.coerceIn(
+            VisualizationSettings.MIN_VN_SMOOTHING,
+            VisualizationSettings.MAX_VN_SMOOTHING
+        )
+    }
+
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T {
         if (raw == null) return default
         return runCatching { enumValueOf<T>(raw) }.getOrDefault(default)
+    }
+
+    companion object {
+        private const val PRESET_BACKUP_FILE_NAME = "preset_backup_latest.json"
     }
 }

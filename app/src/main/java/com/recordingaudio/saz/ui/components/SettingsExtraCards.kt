@@ -23,7 +23,9 @@ import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -50,6 +52,7 @@ import com.recordingaudio.saz.model.AppLanguage
 import com.recordingaudio.saz.model.BoxColorPreset
 import com.recordingaudio.saz.model.BoxStyleTemplate
 import com.recordingaudio.saz.model.UpdateCheckResult
+import com.recordingaudio.saz.model.UpdateDownloadState
 import com.recordingaudio.saz.ui.theme.BoxStyleState
 import com.recordingaudio.saz.ui.theme.LocalAppScaling
 import com.recordingaudio.saz.ui.theme.LocalBoxStyleState
@@ -389,11 +392,18 @@ fun BoxStyleSettingsCard(
 @Composable
 fun GitHubUpdatesSettingsCard(
     autoCheckEnabled: Boolean,
+    enableUpdateDownload: Boolean = false,
     repoSlug: String,
     updateResult: UpdateCheckResult,
+    downloadState: UpdateDownloadState = UpdateDownloadState(),
     onToggleAutoCheck: (Boolean) -> Unit,
+    onToggleEnableDownload: (Boolean) -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onSaveRepo: (String) -> Unit = {},
     onCheckNow: () -> Unit,
+    onDownloadUpdate: () -> Unit = {},
+    onCancelDownload: () -> Unit = {},
+    onInstallReadyApk: () -> Unit = {},
+    onOpenInstallPermission: () -> Unit = {},
     onOpenReleaseUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -453,6 +463,30 @@ fun GitHubUpdatesSettingsCard(
                 )
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_updates_enable_download),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_updates_enable_download_note),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = enableUpdateDownload,
+                    onCheckedChange = onToggleEnableDownload,
+                    modifier = Modifier.testTag("enable_update_download_switch")
+                )
+            }
+
             OutlinedTextField(
                 value = repoSlug,
                 onValueChange = {},
@@ -480,7 +514,7 @@ fun GitHubUpdatesSettingsCard(
                     stringResource(R.string.settings_updates_available, updateResult.latestVersion)
                 updateResult.errorMessage != null -> updateResult.errorMessage
                 updateResult.checkedAtMs > 0L -> stringResource(R.string.settings_updates_up_to_date)
-                else -> "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
+                else -> "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.BUILD_LABEL})"
             }
             val statusColor = when {
                 updateResult.isUpdateAvailable -> StatusEmerald
@@ -499,7 +533,7 @@ fun GitHubUpdatesSettingsCard(
             ) {
                 Button(
                     onClick = { onCheckNow() },
-                    enabled = !updateResult.isChecking,
+                    enabled = !updateResult.isChecking && !downloadState.isDownloading,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -527,6 +561,101 @@ fun GitHubUpdatesSettingsCard(
                     ) {
                         Text(stringResource(R.string.action_open_github))
                     }
+                }
+            }
+
+            if (enableUpdateDownload) {
+                if (downloadState.isDownloading) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (downloadState.totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { downloadState.progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        val progressMb = "%.1f MB".format(downloadState.downloadedBytes / (1024f * 1024f))
+                        val totalMb = if (downloadState.totalBytes > 0L) {
+                            " / %.1f MB".format(downloadState.totalBytes / (1024f * 1024f))
+                        } else {
+                            ""
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.settings_updates_downloading)} $progressMb$totalMb",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = onCancelDownload,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("cancel_update_download_button")
+                            ) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                        }
+                    }
+                } else if (updateResult.isUpdateAvailable && !updateResult.apkAssetUrl.isNullOrBlank()) {
+                    FilledTonalButton(
+                        onClick = onDownloadUpdate,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("download_update_apk_button")
+                    ) {
+                        Text(
+                            text = if (downloadState.readyApkPath != null) {
+                                stringResource(R.string.settings_updates_redownload_apk)
+                            } else {
+                                stringResource(R.string.settings_updates_download_apk)
+                            }
+                        )
+                    }
+                }
+
+                if (downloadState.readyApkPath != null && !downloadState.isDownloading) {
+                    if (downloadState.needsInstallPermission) {
+                        Button(
+                            onClick = onOpenInstallPermission,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("grant_install_permission_button")
+                        ) {
+                            Text(stringResource(R.string.settings_updates_allow_install))
+                        }
+                    }
+                    Button(
+                        onClick = onInstallReadyApk,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("install_downloaded_apk_button")
+                    ) {
+                        Text(stringResource(R.string.settings_updates_install_now))
+                    }
+                }
+
+                val feedback = downloadState.errorMessage ?: downloadState.statusMessage
+                if (!feedback.isNullOrBlank()) {
+                    Text(
+                        text = feedback,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (downloadState.errorMessage != null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            StatusEmerald
+                        },
+                        modifier = Modifier.testTag("update_download_status_text")
+                    )
                 }
             }
         }

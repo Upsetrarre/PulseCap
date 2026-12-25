@@ -72,7 +72,7 @@ class PulseCapApplication : Application() {
                         logManager.log(
                             LogSeverity.INFO,
                             "App",
-                            "Audio Recording v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) | " +
+                            "Audio Recording v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.BUILD_LABEL}) | " +
                                 "pkg=$packageName | SDK=${Build.VERSION.SDK_INT} | " +
                                 "ABIs=${Build.SUPPORTED_ABIS.joinToString()} | " +
                                 "recAudio=${permissionManager.isRecordAudioGranted()} | " +

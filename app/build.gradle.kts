@@ -17,7 +17,8 @@ android {
     minSdk = 24
     targetSdk = 37
     versionCode = 24
-    versionName = "0.2.8"
+    versionName = "0.2.9"
+    buildConfigField("String", "BUILD_LABEL", "\"24-r1\"")
 
     ndk {
       abiFilters.add("arm64-v8a")

@@ -2,6 +2,8 @@ package com.recordingaudio.saz.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +52,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -67,6 +72,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LogsScreen(
     logs: List<LogEntity>,
@@ -75,6 +81,7 @@ fun LogsScreen(
     hasPendingCrash: Boolean = false,
     onBack: () -> Unit,
     onCopyLogs: () -> Unit,
+    onCopySingleLog: (LogEntity) -> Unit = {},
     onExportCsv: () -> Unit,
     onSaveToDocuments: () -> Unit,
     onShareBugReportZip: () -> Unit = {},
@@ -86,6 +93,7 @@ fun LogsScreen(
 ) {
     BackHandler(onBack = onBack)
     val appIconSize = (22f * LocalAppScaling.current.appIconScale).dp
+    val haptic = LocalHapticFeedback.current
 
     var selectedFilter by remember { mutableStateOf("ALL") }
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -93,6 +101,7 @@ fun LogsScreen(
         if (selectedFilter == "ALL") logs else logs.filter { it.severity.equals(selectedFilter, ignoreCase = true) }
     }
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
+    val copySingleLabel = stringResource(R.string.cd_copy_single_log)
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -287,7 +296,7 @@ fun LogsScreen(
                 ) {
                     Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Copy Logs")
+                    Text(stringResource(R.string.logs_copy_all))
                 }
                 OutlinedButton(
                     onClick = onExportCsv,
@@ -333,6 +342,13 @@ fun LogsScreen(
                 }
             }
 
+            Text(
+                text = stringResource(R.string.logs_long_press_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+            )
+
             if (filteredLogs.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -370,11 +386,22 @@ fun LogsScreen(
                             blurRadius = 12.dp,
                             shadowElevation = 4.dp,
                             enableRealTimeBlur = false,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("log_entry_card_${entry.id}")
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .combinedClickable(
+                                        onClick = {},
+                                        onLongClickLabel = copySingleLabel,
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onCopySingleLog(entry)
+                                        }
+                                    )
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {

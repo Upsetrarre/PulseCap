@@ -6,6 +6,8 @@ import com.recordingaudio.saz.audio.FlacStreamEncoder
 import com.recordingaudio.saz.audio.SeratoRgbMath
 import com.recordingaudio.saz.audio.Mp3StreamEncoder
 import com.recordingaudio.saz.audio.PureFlacWriter
+import com.recordingaudio.saz.data.PresetJsonCodec
+import com.recordingaudio.saz.data.PresetValidationResult
 import com.recordingaudio.saz.logging.BugReportGenerator
 import com.recordingaudio.saz.logging.CrashHandler
 import com.recordingaudio.saz.logging.LogManager
@@ -330,6 +332,31 @@ class PulseCapCoreUnitTest {
         val csv = LogManager.formatLogsAsCsv(entries)
         assertTrue(csv.startsWith("timestamp,severity,component,message\n"))
         assertTrue(csv.contains("\"Initialized \"\"FLAC\"\", 48kHz\nReady\""))
+    }
+
+    @Test
+    fun logSingleLineFormatter_matchesExpectedUidPidTidFormat() {
+        val ts = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.parse("2026-12-26 05:22:43.419")!!.time
+        val entry = LogEntity(
+            id = 7,
+            timestampMs = ts,
+            severity = "WARN",
+            component = "BitmapFactory",
+            message = "Null Options, creating a new one.",
+            uid = 10944,
+            pid = 22484,
+            tid = 22529
+        )
+        val formatted = LogManager.formatSingleLogLine(
+            entry = entry,
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        )
+        assertEquals(
+            "[2026-12-26 05:22:43.419 Uid(value=10944):22484:22529 W/BitmapFactory]Null Options, creating a new one.",
+            formatted
+        )
     }
 
     @Test

@@ -7,6 +7,9 @@
     <!-- Optional background check for newer GitHub releases -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Optional user-initiated in-app APK update installation (sideload / GitHub Releases) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Foreground service permissions for MediaProjection internal audio recording -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />

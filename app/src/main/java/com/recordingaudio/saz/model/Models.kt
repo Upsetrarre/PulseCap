@@ -1,5 +1,6 @@
 package com.recordingaudio.saz.model
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -245,9 +246,25 @@ data class UpdateCheckResult(
     val latestVersion: String? = null,
     val releaseUrl: String? = null,
     val releaseNotes: String? = null,
+    val apkAssetUrl: String? = null,
+    val apkAssetName: String? = null,
+    val apkAssetSizeBytes: Long = 0L,
+    val apkSha256: String? = null,
     val isUpdateAvailable: Boolean = false,
     val checkedAtMs: Long = 0L,
     val errorMessage: String? = null
+)
+
+data class UpdateDownloadState(
+    val isDownloading: Boolean = false,
+    val progress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val readyApkPath: String? = null,
+    val savedDocumentLocation: String? = null,
+    val needsInstallPermission: Boolean = false
 )
 
 data class VisualizationSettings(
@@ -361,7 +378,10 @@ data class LogEntity(
     val timestampMs: Long,
     val severity: String,
     val component: String,
-    val message: String
+    val message: String,
+    @ColumnInfo(defaultValue = "0") val uid: Int = 0,
+    @ColumnInfo(defaultValue = "0") val pid: Int = 0,
+    @ColumnInfo(defaultValue = "0") val tid: Int = 0
 )
 
 data class CodecCapability(
@@ -412,6 +432,7 @@ data class UserSettings(
     val waveformPosY: Int = -1,
     val lowPerformanceVisualizer: Boolean = false,
     val autoCheckUpdates: Boolean = true,
+    val enableUpdateDownload: Boolean = false,
     val updateRepo: String = "Upsetrarre/PulseCap",
     val lastUpdateCheckMs: Long = 0L,
     val latestKnownVersion: String? = null,

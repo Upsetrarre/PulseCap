@@ -43,6 +43,13 @@
     <string name="settings_updates_up_to_date">Aplikasi sudah versi terbaru</string>
     <string name="settings_updates_available">Versi baru tersedia: %1$s</string>
     <string name="settings_updates_checking">Memeriksa GitHub Releases…</string>
+    <string name="settings_updates_enable_download">Aktifkan unduh pembaruan (APK)</string>
+    <string name="settings_updates_enable_download_note">Simpan APK terbaru ke Documents/release/ lalu buka installer/app manager pilihanmu</string>
+    <string name="settings_updates_download_apk">Unduh &amp; Pasang APK</string>
+    <string name="settings_updates_redownload_apk">Unduh Ulang APK</string>
+    <string name="settings_updates_downloading">Mengunduh…</string>
+    <string name="settings_updates_allow_install">Izinkan Pasang Aplikasi Tak Dikenal</string>
+    <string name="settings_updates_install_now">Pasang Sekarang</string>
     <string name="settings_about_title">Tentang Audio Recording</string>
     <string name="settings_about_subtitle">Kredit, sumber repository, lisensi, dan versi</string>
     <string name="settings_permissions_title">Izin Aplikasi</string>
@@ -86,6 +93,9 @@
     <string name="bug_report_share_zip">Bagikan .zip</string>
     <string name="bug_report_share_txt">Bagikan .txt</string>
     <string name="bug_report_copy">Salin Laporan</string>
+    <string name="logs_copy_all">Copy All Log</string>
+    <string name="cd_copy_single_log">Salin baris log</string>
+    <string name="logs_long_press_hint">Tekan lama 1 log untuk menyalinnya</string>
     <string name="bug_report_logging_off_note">Log developer NONAKTIF. Aktifkan di Pengaturan untuk merekam log baru.</string>
 
     <string name="crash_banner_title">Log crash otomatis diekspor ke Documents/com.recordingaudio.saz/</string>
@@ -145,4 +155,11 @@
     <string name="dev_logging_confirm_title">Apakah Anda yakin?</string>
     <string name="dev_logging_confirm_body">Mengaktifkan mode debugging akan merekam log teknis lokal (maksimal 2 MB) dan dapat menambah pemakaian penyimpanan &amp; baterai. Aktifkan hanya saat melacak masalah.</string>
     <string name="dev_logging_confirm_yes">Ya, saya paham</string>
+
+    <string name="preset_io_title">Backup Preset (JSON)</string>
+    <string name="preset_io_subtitle">Ekspor atau impor pengaturan preset (skema v%1$d, kompatibel v1)</string>
+    <string name="preset_io_privacy_note">Hanya mengekspor pengaturan preset — tidak menyertakan rekaman, log, path lokal, atau data sensitif.</string>
+    <string name="preset_io_export">Ekspor JSON</string>
+    <string name="preset_io_import">Impor JSON</string>
+    <string name="preset_io_restore_backup">Pulihkan Preset Sebelumnya</string>
 </resources>

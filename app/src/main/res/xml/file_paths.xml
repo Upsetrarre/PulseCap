@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="shared_logs" path="logs/" />
+    <cache-path name="release_apks" path="release/" />
     <files-path name="internal_recordings" path="recordings/" />
     <external-files-path name="external_recordings" path="Music/Audio Recording/" />
     <external-files-path name="external_logs" path="Documents/com.recordingaudio.saz/" />

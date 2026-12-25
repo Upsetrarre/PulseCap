@@ -144,7 +144,7 @@ fun AboutScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · com.recordingaudio.saz",
+                            text = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.BUILD_LABEL}) · com.recordingaudio.saz",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
