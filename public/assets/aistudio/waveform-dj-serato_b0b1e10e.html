@@ -1,0 +1,807 @@
+<!doctype html>
+<html lang="id" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>Waveform Spektral DJ — Serato RGB (Trimmed)</title>
+  <style>
+    :root {
+      --bg: #06080d;
+      --surface: #0b0f17;
+      --surface-2: #111827;
+      --border: #1e293b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #FF1C30;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100%;
+    }
+    body { padding: 12px; }
+    .app {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .sr-file {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+    .canvas-wrap {
+      position: relative;
+      width: 100%;
+      height: 310px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      background: #05070b;
+      cursor: pointer;
+    }
+    @media (min-width: 768px) {
+      body { padding: 16px 20px; }
+      .canvas-wrap { height: 390px; }
+    }
+    .canvas-wrap.dragover {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent) inset;
+    }
+    .canvas-wrap canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .scan-badge {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(5, 7, 11, 0.72);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: #f8fafc;
+      padding: 12px;
+      text-align: center;
+      z-index: 5;
+    }
+    .scan-badge.show { display: flex; }
+    .card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+      padding: 11px 13px;
+    }
+    .transport {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    .btn-play {
+      width: 38px;
+      height: 38px;
+      border-radius: 9px;
+      border: none;
+      background: var(--accent);
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .seek-wrap {
+      flex: 1;
+      min-width: 140px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .seek-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 4px;
+      border-radius: 99px;
+      background: #1e293b;
+      outline: none;
+      cursor: pointer;
+    }
+    .seek-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #0b0f17;
+      border: 2px solid var(--accent);
+      cursor: pointer;
+    }
+    .seek-slider::-moz-range-thumb {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #0b0f17;
+      border: 2px solid var(--accent);
+      cursor: pointer;
+    }
+    .transport-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .btn, label.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid #263349;
+      background: var(--surface-2);
+      color: #e2e8f0;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+    .btn:hover, label.btn:hover { border-color: #475569; }
+    .notice {
+      font-size: 11.5px;
+      color: #fbbf24;
+      margin-top: 6px;
+      display: none;
+    }
+    .notice.show { display: block; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <input id="fileAudio" class="sr-file" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm" />
+
+    <div class="canvas-wrap" id="canvasWrap" title="Klik untuk pilih audio atau seret file audio ke sini">
+      <canvas id="wave"></canvas>
+      <div class="scan-badge" id="scanBadge">Memindai spektrum 3-pita...</div>
+    </div>
+
+    <div class="card">
+      <div class="transport">
+        <button id="btnPlay" class="btn-play" aria-label="Putar atau Jeda">▶</button>
+        <div class="seek-wrap">
+          <span class="mono" id="curTime">00:00</span>
+          <input id="seekSlider" class="seek-slider" type="range" min="0" max="100" step="0.1" value="0" />
+          <span class="mono" id="durTime">00:00</span>
+        </div>
+        <div class="transport-actions">
+          <button id="btnAudio" class="btn" type="button">Suara</button>
+          <label for="fileAudio" class="btn" id="btnPick">Pilih Audio</label>
+        </div>
+      </div>
+      <div class="notice" id="noticeEl"></div>
+    </div>
+
+    <audio id="player" playsinline preload="auto" style="display:none;"></audio>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      window.addEventListener("dragover", function (e) { e.preventDefault(); });
+      window.addEventListener("drop", function (e) { e.preventDefault(); });
+
+      // Konfigurasi sesuai screenshot (Serato RGB, Campur, Aliran DJ, kalibrasi aktif)
+      var PALETTE = {
+        low: [255, 28, 48],
+        mid: [26, 224, 118],
+        high: [24, 168, 255],
+        accentHex: "#FF1C30"
+      };
+
+      var CFG = {
+        viewMode: "scroll",
+        colorBehavior: "vivid_mix",
+        sensitivity: 1.10,
+        colorContrast: 2.9,
+        lowBoost: 1.15,
+        smoothing: 0.10,
+        noiseGate: 0.01,
+        kickThreshold: 0.36,
+        scrollSpeed: 2,
+        zoomWindowSec: 6,
+        showGrid: true
+      };
+
+      function formatTime(sec) {
+        if (!isFinite(sec) || sec < 0) sec = 0;
+        var total = Math.floor(sec);
+        var m = Math.floor(total / 60);
+        var s = total % 60;
+        return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+      }
+
+      function clamp01(v) {
+        return v < 0 ? 0 : (v > 1 ? 1 : v);
+      }
+
+      function rgbStr(r, g, b, a) {
+        if (a === undefined || a >= 0.999) return "rgb(" + r + "," + g + "," + b + ")";
+        return "rgba(" + r + "," + g + "," + b + "," + a.toFixed(3) + ")";
+      }
+
+      function softCap(v) {
+        if (v <= 0) return 0;
+        if (v <= 0.78) return v;
+        return Math.min(0.99, 0.78 + 0.21 * (1 - Math.exp(-(v - 0.78) * 2.2)));
+      }
+
+      function purifyColor(r, g, b) {
+        var maxC = Math.max(r, g, b, 1);
+        var minC = Math.min(r, g, b);
+        var floorCut = minC * 0.62;
+        var pr = Math.max(0, r - floorCut);
+        var pg = Math.max(0, g - floorCut);
+        var pb = Math.max(0, b - floorCut);
+        var pMax = Math.max(pr, pg, pb, 1);
+        var targetPeak = Math.min(255, Math.max(210, maxC * 1.12));
+        var scale = targetPeak / pMax;
+        return [
+          Math.min(255, Math.round(pr * scale)),
+          Math.min(255, Math.round(pg * scale)),
+          Math.min(255, Math.round(pb * scale))
+        ];
+      }
+
+      function getBandWeights(low, mid, high, contrast, lowBoost) {
+        var adjL = Math.max(0.0001, low * lowBoost);
+        var adjM = Math.max(0.0001, mid);
+        var adjH = Math.max(0.0001, high);
+        var p = Math.max(1.0, contrast);
+        var eL = Math.pow(adjL, p);
+        var eM = Math.pow(adjM, p);
+        var eH = Math.pow(adjH, p);
+        var sum = eL + eM + eH + 0.00001;
+        return {
+          wL: eL / sum,
+          wM: eM / sum,
+          wH: eH / sum,
+          adjL: clamp01(adjL),
+          adjH: clamp01(adjH)
+        };
+      }
+
+      var fileInput = document.getElementById("fileAudio");
+      var canvasWrap = document.getElementById("canvasWrap");
+      var canvas = document.getElementById("wave");
+      var ctx = canvas.getContext("2d");
+      var scanBadge = document.getElementById("scanBadge");
+      var player = document.getElementById("player");
+      var btnPlay = document.getElementById("btnPlay");
+      var btnAudio = document.getElementById("btnAudio");
+      var btnPick = document.getElementById("btnPick");
+      var seekSlider = document.getElementById("seekSlider");
+      var curTimeEl = document.getElementById("curTime");
+      var durTimeEl = document.getElementById("durTime");
+      var noticeEl = document.getElementById("noticeEl");
+
+      var waveW = 800, waveH = 310;
+
+      function resizeMain() {
+        var r = canvasWrap.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return;
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        waveW = r.width;
+        waveH = r.height;
+        canvas.width = Math.max(1, Math.floor(waveW * dpr));
+        canvas.height = Math.max(1, Math.floor(waveH * dpr));
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+
+      if (typeof ResizeObserver !== "undefined") {
+        new ResizeObserver(resizeMain).observe(canvasWrap);
+      }
+      window.addEventListener("resize", resizeMain);
+      resizeMain();
+
+      var playing = false;
+      var fileMuted = false;
+      var hasFile = false;
+      var trackData = null;
+      var blobUrl = null;
+      var loadToken = 0;
+
+      var audioCtx = null;
+      var analyser = null;
+      var fileNode = null;
+      var liveSharedPeak = 0.55;
+      var sLow = 0, sMid = 0, sHigh = 0, sAmp = 0;
+      var freqData = new Uint8Array(1024);
+      var timeData = new Float32Array(2048);
+
+      var HIST_CAP = 240;
+      var histLow = new Float32Array(HIST_CAP);
+      var histMid = new Float32Array(HIST_CAP);
+      var histHigh = new Float32Array(HIST_CAP);
+      var histAmp = new Float32Array(HIST_CAP);
+      var isSeeking = false;
+
+      function setNotice(msg) {
+        if (msg) {
+          noticeEl.textContent = msg;
+          noticeEl.classList.add("show");
+        } else {
+          noticeEl.textContent = "";
+          noticeEl.classList.remove("show");
+        }
+      }
+
+      function ensureAudio() {
+        if (!audioCtx) {
+          var AC = window.AudioContext || window.webkitAudioContext;
+          audioCtx = new AC();
+          analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 2048;
+          analyser.smoothingTimeConstant = 0.25;
+          freqData = new Uint8Array(analyser.frequencyBinCount);
+          timeData = new Float32Array(analyser.fftSize);
+        }
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch(function () {});
+        }
+      }
+
+      function clearHistory() {
+        histLow.fill(0);
+        histMid.fill(0);
+        histHigh.fill(0);
+        histAmp.fill(0);
+      }
+
+      function analyzeFileTo3Band(file, ac) {
+        return file.arrayBuffer().then(function (ab) {
+          return ac.decodeAudioData(ab.slice(0));
+        }).then(function (audioBuffer) {
+          var sr = audioBuffer.sampleRate;
+          var length = audioBuffer.length;
+          var duration = audioBuffer.duration;
+          var ch0 = audioBuffer.getChannelData(0);
+          var ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
+
+          var sliceCount = Math.min(44000, Math.max(400, Math.ceil(duration * 60)));
+          var samplesPerSlice = length / sliceCount;
+
+          var lowArr = new Float32Array(sliceCount);
+          var midArr = new Float32Array(sliceCount);
+          var highArr = new Float32Array(sliceCount);
+          var ampArr = new Float32Array(sliceCount);
+
+          var dt = 1 / sr;
+          var aLow = dt / (1 / (2 * Math.PI * 180) + dt);
+          var aMid = dt / (1 / (2 * Math.PI * 2600) + dt);
+
+          var lp1 = 0, lp2 = 0, mp1 = 0, mp2 = 0;
+          var sharedBandMax = 0.0001;
+          var globalMaxAmp = 0.0001;
+
+          for (var s = 0; s < sliceCount; s++) {
+            var start = Math.floor(s * samplesPerSlice);
+            var end = Math.min(length, Math.floor((s + 1) * samplesPerSlice));
+            var count = end - start;
+            if (count <= 0) continue;
+
+            var sumLow = 0, sumMid = 0, sumHigh = 0, peakAll = 0;
+            for (var i = start; i < end; i++) {
+              var sample = ch1 ? (ch0[i] + ch1[i]) * 0.5 : ch0[i];
+
+              lp1 += aLow * (sample - lp1);
+              lp2 += aLow * (lp1 - lp2);
+              var lowBand = lp2;
+
+              mp1 += aMid * (sample - mp1);
+              mp2 += aMid * (mp1 - mp2);
+              var midBand = mp2 - lowBand;
+              var highBand = sample - mp2;
+
+              sumLow += lowBand * lowBand;
+              sumMid += midBand * midBand;
+              sumHigh += highBand * highBand;
+
+              var abs = sample < 0 ? -sample : sample;
+              if (abs > peakAll) peakAll = abs;
+            }
+
+            var l = Math.sqrt(sumLow / count);
+            var m = Math.sqrt(sumMid / count);
+            var h = Math.sqrt(sumHigh / count);
+            var totalRms = Math.sqrt((sumLow + sumMid + sumHigh) / count);
+
+            lowArr[s] = l;
+            midArr[s] = m;
+            highArr[s] = h;
+            ampArr[s] = peakAll * 0.62 + totalRms * 0.38;
+
+            var localMax = Math.max(l, m, h);
+            if (localMax > sharedBandMax) sharedBandMax = localMax;
+            if (ampArr[s] > globalMaxAmp) globalMaxAmp = ampArr[s];
+          }
+
+          for (var k = 0; k < sliceCount; k++) {
+            lowArr[k] = clamp01(lowArr[k] / sharedBandMax);
+            midArr[k] = clamp01(midArr[k] / sharedBandMax);
+            highArr[k] = clamp01(highArr[k] / sharedBandMax);
+            ampArr[k] = clamp01(Math.pow(ampArr[k] / globalMaxAmp, 0.92));
+          }
+
+          return {
+            duration: duration,
+            sliceCount: sliceCount,
+            low: lowArr,
+            mid: midArr,
+            high: highArr,
+            amp: ampArr
+          };
+        }).catch(function () {
+          return null;
+        });
+      }
+
+      function drawVividMixColumn(x, barW, centerY, maxHalfH, low, mid, high, amp, dim) {
+        var safeAmp = Math.max(0.015, Math.min(1, amp));
+        var totalHalfH = Math.max(1.5, safeAmp * maxHalfH);
+        var bw = getBandWeights(low, mid, high, CFG.colorContrast, CFG.lowBoost);
+
+        var mr = bw.wL * PALETTE.low[0] + bw.wM * PALETTE.mid[0] + bw.wH * PALETTE.high[0];
+        var mg = bw.wL * PALETTE.low[1] + bw.wM * PALETTE.mid[1] + bw.wH * PALETTE.high[1];
+        var mb = bw.wL * PALETTE.low[2] + bw.wM * PALETTE.mid[2] + bw.wH * PALETTE.high[2];
+        var base = purifyColor(mr, mg, mb);
+
+        var tip = purifyColor(
+          base[0] * 0.55 + PALETTE.low[0] * (0.45 * bw.adjL),
+          base[1] * 0.55 + PALETTE.low[1] * (0.45 * bw.adjL),
+          base[2] * 0.55 + PALETTE.low[2] * (0.45 * bw.adjL)
+        );
+        var core = purifyColor(
+          base[0] * 0.5 + PALETTE.high[0] * (0.5 * bw.adjH + 0.15),
+          base[1] * 0.5 + PALETTE.high[1] * (0.5 * bw.adjH + 0.15),
+          base[2] * 0.5 + PALETTE.high[2] * (0.5 * bw.adjH + 0.15)
+        );
+
+        var grad = ctx.createLinearGradient(0, centerY - totalHalfH, 0, centerY + totalHalfH);
+        var ga = Math.min(1, 0.94 * dim);
+        grad.addColorStop(0, rgbStr(tip[0], tip[1], tip[2], ga));
+        grad.addColorStop(0.5, rgbStr(core[0], core[1], core[2], ga));
+        grad.addColorStop(1, rgbStr(tip[0], tip[1], tip[2], ga));
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, centerY - totalHalfH, barW, totalHalfH * 2);
+      }
+
+      function drawGrid(centerY, maxHalfH, currentTimeSec) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(148,163,184,0.08)";
+        ctx.lineWidth = 1;
+        var ys = [centerY - maxHalfH, centerY - maxHalfH * 0.5, centerY + maxHalfH * 0.5, centerY + maxHalfH];
+        for (var i = 0; i < ys.length; i++) {
+          var y = Math.round(ys[i]) + 0.5;
+          ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(waveW, y); ctx.stroke();
+        }
+        ctx.strokeStyle = "rgba(148,163,184,0.16)";
+        ctx.beginPath();
+        ctx.moveTo(0, Math.round(centerY) + 0.5);
+        ctx.lineTo(waveW, Math.round(centerY) + 0.5);
+        ctx.stroke();
+
+        var win = Math.max(2, CFG.zoomWindowSec);
+        var pxPerSec = waveW / win;
+        var startSec = currentTimeSec - win * 0.5;
+        var firstTick = Math.floor(startSec);
+        var lastTick = Math.ceil(currentTimeSec + win * 0.5);
+        ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = "center";
+        for (var sec = firstTick; sec <= lastTick; sec++) {
+          if (sec < 0) continue;
+          var x = Math.round((sec - startSec) * pxPerSec) + 0.5;
+          if (x < 24 || x > waveW - 24) continue;
+          var isMajor = sec % 2 === 0;
+          ctx.strokeStyle = isMajor ? "rgba(148,163,184,0.14)" : "rgba(148,163,184,0.06)";
+          ctx.beginPath(); ctx.moveTo(x, 16); ctx.lineTo(x, waveH - 22); ctx.stroke();
+          if (isMajor && Math.abs(x - waveW * 0.5) > 26) {
+            ctx.fillStyle = "rgba(148,163,184,0.5)";
+            ctx.fillText(formatTime(sec), x, waveH - 8);
+          }
+        }
+        ctx.restore();
+      }
+
+      function drawPlayhead(x) {
+        var px = Math.round(x) + 0.5;
+        ctx.save();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, waveH); ctx.stroke();
+
+        ctx.fillStyle = PALETTE.accentHex;
+        ctx.beginPath(); ctx.moveTo(px - 5.5, 0); ctx.lineTo(px + 5.5, 0); ctx.lineTo(px, 8); ctx.closePath(); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(px - 5.5, waveH); ctx.lineTo(px + 5.5, waveH); ctx.lineTo(px, waveH - 8); ctx.closePath(); ctx.fill();
+        ctx.restore();
+      }
+
+      function renderPreScanned(currentTimeSec) {
+        ctx.fillStyle = "#05070b";
+        ctx.fillRect(0, 0, waveW, waveH);
+        var centerY = waveH * 0.49;
+        var maxHalfH = Math.min(waveH * 0.39, 178);
+        if (CFG.showGrid) drawGrid(centerY, maxHalfH, currentTimeSec);
+
+        var playheadX = waveW * 0.5;
+        var win = Math.max(2, CFG.zoomWindowSec);
+        var startTime = currentTimeSec - win * 0.5;
+        var slicesPerSec = trackData.sliceCount / Math.max(0.01, trackData.duration);
+        var stepPx = waveW > 900 ? 3 : 2.5;
+        var barW = Math.max(1.6, stepPx - 0.7);
+
+        for (var x = 0; x < waveW; x += stepPx) {
+          var t = startTime + (x / waveW) * win;
+          if (t < 0 || t > trackData.duration) continue;
+          var sIdx = Math.min(trackData.sliceCount - 1, Math.max(0, Math.floor(t * slicesPerSec)));
+          var low = Math.min(1, trackData.low[sIdx] * CFG.sensitivity);
+          var mid = Math.min(1, trackData.mid[sIdx] * CFG.sensitivity);
+          var high = Math.min(1, trackData.high[sIdx] * CFG.sensitivity);
+          var amp = Math.min(1, trackData.amp[sIdx] * CFG.sensitivity);
+          var dim = x < playheadX ? 0.64 : 1.0;
+          drawVividMixColumn(x, barW, centerY, maxHalfH, low, mid, high, amp, dim);
+        }
+        drawPlayhead(playheadX);
+      }
+
+      function renderLive() {
+        ctx.fillStyle = "#05070b";
+        ctx.fillRect(0, 0, waveW, waveH);
+        var centerY = waveH * 0.5;
+        var maxHalfH = Math.min(waveH * 0.39, 178);
+        if (CFG.showGrid) drawGrid(centerY, maxHalfH, player.currentTime || 0);
+
+        var colW = waveW / HIST_CAP;
+        var barW = Math.max(1.5, colW * 0.72);
+        for (var i = 0; i < HIST_CAP; i++) {
+          var x = i * colW;
+          var amp = histAmp[i];
+          if (amp <= 0.002) {
+            ctx.fillStyle = "rgba(148,163,184,0.14)";
+            ctx.fillRect(x, centerY - 1, barW, 2);
+            continue;
+          }
+          var dim = i < 16 ? 0.32 + (i / 16) * 0.68 : 1;
+          drawVividMixColumn(x, barW, centerY, maxHalfH, histLow[i], histMid[i], histHigh[i], amp, dim);
+        }
+        drawPlayhead(waveW - 4);
+      }
+
+      function syncUI() {
+        btnPlay.textContent = playing ? "❚❚" : "▶";
+        btnPick.textContent = hasFile ? "Ganti Lagu" : "Pilih Audio";
+        btnAudio.textContent = fileMuted ? "Dibisukan" : "Suara";
+      }
+
+      function loadFile(file) {
+        if (!file) return;
+        setNotice("");
+        ensureAudio();
+        liveSharedPeak = 0.55;
+        clearHistory();
+
+        var myToken = ++loadToken;
+        hasFile = true;
+        trackData = null;
+        scanBadge.classList.add("show");
+        playing = true;
+        syncUI();
+
+        if (blobUrl) {
+          try { URL.revokeObjectURL(blobUrl); } catch (e) {}
+        }
+        blobUrl = URL.createObjectURL(file);
+        player.src = blobUrl;
+        player.muted = fileMuted;
+
+        if (!fileNode && audioCtx && analyser) {
+          fileNode = audioCtx.createMediaElementSource(player);
+          fileNode.connect(analyser);
+          analyser.connect(audioCtx.destination);
+        }
+
+        player.play().then(function () {
+          playing = true;
+          syncUI();
+        }).catch(function () {
+          playing = false;
+          setNotice("Klik tombol Putar untuk memulai audio.");
+          syncUI();
+        });
+
+        setTimeout(function () {
+          analyzeFileTo3Band(file, audioCtx).then(function (data) {
+            if (myToken !== loadToken) return;
+            scanBadge.classList.remove("show");
+            if (data) {
+              trackData = data;
+              durTimeEl.textContent = formatTime(data.duration);
+              seekSlider.max = String(data.duration);
+            } else {
+              setNotice("File diputar dalam mode live.");
+            }
+          });
+        }, 20);
+      }
+
+      player.addEventListener("loadedmetadata", function () {
+        if (isFinite(player.duration) && player.duration > 0) {
+          durTimeEl.textContent = formatTime(player.duration);
+          seekSlider.max = String(player.duration);
+        }
+      });
+      player.addEventListener("play", function () { playing = true; syncUI(); });
+      player.addEventListener("pause", function () { playing = false; syncUI(); });
+      player.addEventListener("ended", function () { playing = false; syncUI(); });
+
+      fileInput.addEventListener("change", function (e) {
+        if (e.target.files && e.target.files[0]) loadFile(e.target.files[0]);
+        e.target.value = "";
+      });
+
+      canvasWrap.addEventListener("click", function () {
+        fileInput.click();
+      });
+
+      [canvasWrap, document.body].forEach(function (el) {
+        el.addEventListener("dragover", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          canvasWrap.classList.add("dragover");
+        });
+        el.addEventListener("dragleave", function (e) {
+          if (e.target === canvasWrap || e.relatedTarget === null) {
+            canvasWrap.classList.remove("dragover");
+          }
+        });
+        el.addEventListener("drop", function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          canvasWrap.classList.remove("dragover");
+          if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]) {
+            loadFile(e.dataTransfer.files[0]);
+          }
+        });
+      });
+
+      seekSlider.addEventListener("input", function () {
+        isSeeking = true;
+        var val = parseFloat(seekSlider.value) || 0;
+        curTimeEl.textContent = formatTime(val);
+        if (hasFile) player.currentTime = val;
+      });
+      seekSlider.addEventListener("change", function () { isSeeking = false; });
+
+      btnPlay.addEventListener("click", function () {
+        setNotice("");
+        if (!hasFile) {
+          fileInput.click();
+          return;
+        }
+        ensureAudio();
+        if (player.paused) {
+          player.play().catch(function () {});
+        } else {
+          player.pause();
+        }
+      });
+
+      btnAudio.addEventListener("click", function () {
+        fileMuted = !fileMuted;
+        player.muted = fileMuted;
+        syncUI();
+      });
+
+      syncUI();
+
+      function tick() {
+        var hasAnalyserData = false;
+        if (playing && hasFile && analyser && audioCtx && audioCtx.state === "running") {
+          analyser.getByteFrequencyData(freqData);
+          analyser.getFloatTimeDomainData(timeData);
+          hasAnalyserData = true;
+        }
+
+        var tLow = 0, tMid = 0, tHigh = 0, tAmp = 0;
+        if (hasAnalyserData) {
+          var sumSq = 0;
+          for (var ti = 0; ti < timeData.length; ti++) {
+            var sm = timeData[ti];
+            sumSq += sm * sm;
+          }
+          var rawRms = Math.sqrt(sumSq / timeData.length);
+          if (rawRms >= CFG.noiseGate) {
+            var bins = freqData.length;
+            var binHz = (audioCtx.sampleRate * 0.5) / bins;
+            var lS = 0, lP = 0, lC = 0, mS = 0, mP = 0, mC = 0, hS = 0, hP = 0, hC = 0;
+            for (var fi = 1; fi < bins; fi++) {
+              var hz = fi * binHz;
+              var fv = freqData[fi] / 255;
+              if (hz <= 180) { lS += fv * fv; if (fv > lP) lP = fv; lC++; }
+              else if (hz <= 2600) { mS += fv * fv; if (fv > mP) mP = fv; mC++; }
+              else if (hz <= 14500) { hS += fv * fv; if (fv > hP) hP = fv; hC++; }
+            }
+            var lR = (lC ? Math.sqrt(lS / lC) : 0) * 0.65 + lP * 0.35;
+            var mR = (mC ? Math.sqrt(mS / mC) : 0) * 0.72 + mP * 0.28;
+            var hR = (hC ? Math.sqrt(hS / hC) : 0) * 0.74 + hP * 0.26;
+            var fm = Math.max(lR, mR, hR);
+            if (fm > liveSharedPeak) liveSharedPeak += (fm - liveSharedPeak) * 0.22;
+            else liveSharedPeak += (Math.max(0.28, fm) - liveSharedPeak) * 0.008;
+            var norm = Math.max(0.28, liveSharedPeak);
+            tLow = softCap((lR / norm) * 0.92 * CFG.sensitivity);
+            tMid = softCap((mR / norm) * 0.88 * CFG.sensitivity);
+            tHigh = softCap((hR / norm) * 0.88 * CFG.sensitivity);
+            tAmp = softCap(rawRms * 1.6 + Math.max(tLow, tMid * 0.9, tHigh * 0.82) * 0.42);
+          } else {
+            liveSharedPeak += (0.55 - liveSharedPeak) * 0.01;
+          }
+        }
+
+        var smoothF = Math.min(0.92, Math.max(0.08, CFG.smoothing));
+        var atk = Math.min(0.95, (1 - smoothF) * 1.5);
+        var rel = Math.max(0.08, (1 - smoothF) * 0.6);
+        sLow += (tLow - sLow) * (tLow > sLow ? atk : rel);
+        sMid += (tMid - sMid) * (tMid > sMid ? atk : rel);
+        sHigh += (tHigh - sHigh) * (tHigh > sHigh ? atk : rel);
+        sAmp += (tAmp - sAmp) * (tAmp > sAmp ? atk : rel);
+
+        var usingPreScan = hasFile && trackData !== null;
+        if (!usingPreScan && playing) {
+          var sp = Math.max(1, Math.min(6, CFG.scrollSpeed));
+          histLow.copyWithin(0, sp);
+          histMid.copyWithin(0, sp);
+          histHigh.copyWithin(0, sp);
+          histAmp.copyWithin(0, sp);
+          for (var hi = HIST_CAP - sp; hi < HIST_CAP; hi++) {
+            histLow[hi] = sLow; histMid[hi] = sMid; histHigh[hi] = sHigh; histAmp[hi] = sAmp;
+          }
+        }
+
+        if (usingPreScan) {
+          renderPreScanned(player.currentTime || 0);
+        } else {
+          renderLive();
+        }
+
+        if (hasFile && !isSeeking) {
+          var ct = player.currentTime || 0;
+          curTimeEl.textContent = formatTime(ct);
+          seekSlider.value = String(ct);
+        }
+
+        requestAnimationFrame(tick);
+      }
+
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>

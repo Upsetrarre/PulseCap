@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.recordingaudio.saz.audio.AudioSignalAnalyzer
+import com.recordingaudio.saz.audio.SeratoRgbMath
 import com.recordingaudio.saz.model.CaptureDiagnostics
 import com.recordingaudio.saz.model.CaptureSignalState
 import com.recordingaudio.saz.model.RecordingState
@@ -79,9 +80,20 @@ fun MainWaveformVisualizer(
     roundHues: List<Float> = emptyList(),
     roundLeftHues: List<Float> = emptyList(),
     roundRightHues: List<Float> = emptyList(),
+    roundBandLow: List<Float> = emptyList(),
+    roundBandMid: List<Float> = emptyList(),
+    roundBandHigh: List<Float> = emptyList(),
+    roundLeftBandLow: List<Float> = emptyList(),
+    roundLeftBandMid: List<Float> = emptyList(),
+    roundLeftBandHigh: List<Float> = emptyList(),
+    roundRightBandLow: List<Float> = emptyList(),
+    roundRightBandMid: List<Float> = emptyList(),
+    roundRightBandHigh: List<Float> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val fullColor = visualization.fullColorMode
+    val fcContrast = visualization.fullColorContrast
+    val fcLowBoost = visualization.fullColorLowBoost
     val isRoundBarsMode = visualization.mode == VisualizationMode.TIME_DOMAIN_WAVEFORM ||
         visualization.mode == VisualizationMode.STEREO_WAVEFORM
     val customV = visualization.customValue.coerceIn(0f, 1f)
@@ -290,10 +302,27 @@ fun MainWaveformVisualizer(
                                 } else {
                                     val barH = (rawAmp * maxBarHeight).coerceAtLeast(barWidth)
                                     if (fullColor) {
-                                        val hue = if (i < roundHues.size) roundHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
+                                        val bLow = if (i < roundBandLow.size) roundBandLow[i] else 0f
+                                        val bMid = if (i < roundBandMid.size) roundBandMid[i] else 0f
+                                        val bHigh = if (i < roundBandHigh.size) roundBandHigh[i] else 0f
+                                        val topY = cy - barH / 2f
+                                        val gradColors = SeratoRgbMath.computeGradientColors(
+                                            low = bLow,
+                                            mid = bMid,
+                                            high = bHigh,
+                                            contrast = fcContrast,
+                                            lowBoost = fcLowBoost,
+                                            alpha = 240
+                                        )
+                                        val tipColor = Color(gradColors.tipArgb)
+                                        val coreColor = Color(gradColors.coreArgb)
                                         drawRoundRect(
-                                            color = hsvToColor(hue, 0.92f, 0.98f),
-                                            topLeft = Offset(cx - barWidth / 2f, cy - barH / 2f),
+                                            brush = Brush.verticalGradient(
+                                                colors = listOf(tipColor, coreColor, tipColor),
+                                                startY = topY,
+                                                endY = topY + barH
+                                            ),
+                                            topLeft = Offset(cx - barWidth / 2f, topY),
                                             size = Size(barWidth, barH),
                                             cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
                                         )
@@ -364,18 +393,39 @@ fun MainWaveformVisualizer(
                                         drawCircle(color = dotColorL, radius = dotRadius, center = Offset(cx, topLaneCy))
                                     } else {
                                         val lh = (lAmp * laneMaxH).coerceAtLeast(barWidth)
-                                        val lColor = if (fullColor) {
-                                            val hue = if (i < roundLeftHues.size) roundLeftHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
-                                            hsvToColor(hue, 0.92f, 0.98f)
+                                        val topY = topLaneCy - lh / 2f
+                                        if (fullColor) {
+                                            val bLow = if (i < roundLeftBandLow.size) roundLeftBandLow[i] else 0f
+                                            val bMid = if (i < roundLeftBandMid.size) roundLeftBandMid[i] else 0f
+                                            val bHigh = if (i < roundLeftBandHigh.size) roundLeftBandHigh[i] else 0f
+                                            val gradColors = SeratoRgbMath.computeGradientColors(
+                                                low = bLow,
+                                                mid = bMid,
+                                                high = bHigh,
+                                                contrast = fcContrast,
+                                                lowBoost = fcLowBoost,
+                                                alpha = 240
+                                            )
+                                            val tipColor = Color(gradColors.tipArgb)
+                                            val coreColor = Color(gradColors.coreArgb)
+                                            drawRoundRect(
+                                                brush = Brush.verticalGradient(
+                                                    colors = listOf(tipColor, coreColor, tipColor),
+                                                    startY = topY,
+                                                    endY = topY + lh
+                                                ),
+                                                topLeft = Offset(cx - barWidth / 2f, topY),
+                                                size = Size(barWidth, lh),
+                                                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                            )
                                         } else {
-                                            primaryColor
+                                            drawRoundRect(
+                                                color = primaryColor,
+                                                topLeft = Offset(cx - barWidth / 2f, topY),
+                                                size = Size(barWidth, lh),
+                                                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                            )
                                         }
-                                        drawRoundRect(
-                                            color = lColor,
-                                            topLeft = Offset(cx - barWidth / 2f, topLaneCy - lh / 2f),
-                                            size = Size(barWidth, lh),
-                                            cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
-                                        )
                                     }
                                     if (!isMonoSource) {
                                         val rAmp = if (isCaptureActive && i < srcR.size) srcR[i].coerceIn(0f, 1f) else 0f
@@ -383,18 +433,39 @@ fun MainWaveformVisualizer(
                                             drawCircle(color = dotColorR, radius = dotRadius, center = Offset(cx, bottomLaneCy))
                                         } else {
                                             val rh = (rAmp * laneMaxH).coerceAtLeast(barWidth)
-                                            val rColor = if (fullColor) {
-                                                val hue = if (i < roundRightHues.size) roundRightHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
-                                                hsvToColor(hue, 0.84f, 0.94f)
+                                            val topY = bottomLaneCy - rh / 2f
+                                            if (fullColor) {
+                                                val bLow = if (i < roundRightBandLow.size) roundRightBandLow[i] else 0f
+                                                val bMid = if (i < roundRightBandMid.size) roundRightBandMid[i] else 0f
+                                                val bHigh = if (i < roundRightBandHigh.size) roundRightBandHigh[i] else 0f
+                                                val gradColors = SeratoRgbMath.computeGradientColors(
+                                                    low = bLow,
+                                                    mid = bMid,
+                                                    high = bHigh,
+                                                    contrast = fcContrast,
+                                                    lowBoost = fcLowBoost,
+                                                    alpha = 232
+                                                )
+                                                val tipColor = Color(gradColors.tipArgb)
+                                                val coreColor = Color(gradColors.coreArgb)
+                                                drawRoundRect(
+                                                    brush = Brush.verticalGradient(
+                                                        colors = listOf(tipColor, coreColor, tipColor),
+                                                        startY = topY,
+                                                        endY = topY + rh
+                                                    ),
+                                                    topLeft = Offset(cx - barWidth / 2f, topY),
+                                                    size = Size(barWidth, rh),
+                                                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                                )
                                             } else {
-                                                secondaryColor
+                                                drawRoundRect(
+                                                    color = secondaryColor,
+                                                    topLeft = Offset(cx - barWidth / 2f, topY),
+                                                    size = Size(barWidth, rh),
+                                                    cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                                )
                                             }
-                                            drawRoundRect(
-                                                color = rColor,
-                                                topLeft = Offset(cx - barWidth / 2f, bottomLaneCy - rh / 2f),
-                                                size = Size(barWidth, rh),
-                                                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
-                                            )
                                         }
                                     }
                                 }
@@ -449,13 +520,8 @@ fun MainWaveformVisualizer(
                                 val x = i * slotW + (slotW - barWidth) / 2f
                                 if (fullColor) {
                                     val freqHz = minF * (maxF / minF).pow((i + 0.5) / count.toDouble())
-                                    val hue = when {
-                                        freqHz < 250.0 -> AudioSignalAnalyzer.BASS_HUE
-                                        freqHz < 2500.0 -> AudioSignalAnalyzer.MID_HUE
-                                        else -> AudioSignalAnalyzer.HIGH_HUE
-                                    }
                                     drawRoundRect(
-                                        color = hsvToColor(hue, 0.92f, 0.98f),
+                                        color = Color(SeratoRgbMath.spectrumBandArgb(freqHz)),
                                         topLeft = Offset(x, size.height - bh),
                                         size = Size(barWidth, bh),
                                         cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)

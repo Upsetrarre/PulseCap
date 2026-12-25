@@ -36,6 +36,7 @@ import androidx.dynamicanimation.animation.SpringAnimation
 import androidx.dynamicanimation.animation.SpringForce
 import com.recordingaudio.saz.MainActivity
 import com.recordingaudio.saz.audio.AudioSignalAnalyzer
+import com.recordingaudio.saz.audio.SeratoRgbMath
 import com.recordingaudio.saz.logging.LogManager
 import com.recordingaudio.saz.model.AnimationPreset
 import com.recordingaudio.saz.model.CaptureSignalState
@@ -481,6 +482,15 @@ class FloatingControlManager(
                 roundHues = snapshot.roundWaveformHues,
                 roundLeftHues = snapshot.roundLeftHues,
                 roundRightHues = snapshot.roundRightHues,
+                roundBandLow = snapshot.roundBandLow,
+                roundBandMid = snapshot.roundBandMid,
+                roundBandHigh = snapshot.roundBandHigh,
+                roundLeftBandLow = snapshot.roundLeftBandLow,
+                roundLeftBandMid = snapshot.roundLeftBandMid,
+                roundLeftBandHigh = snapshot.roundLeftBandHigh,
+                roundRightBandLow = snapshot.roundRightBandLow,
+                roundRightBandMid = snapshot.roundRightBandMid,
+                roundRightBandHigh = snapshot.roundRightBandHigh,
                 visualization = snapshot.visualization,
                 channelCount = snapshot.diagnostics.channelCount,
                 isCaptureActive = snapshot.isCaptureActive,
@@ -1877,6 +1887,15 @@ private class FloatingWaveformView(context: Context) : View(context) {
     private var roundHues: List<Float> = emptyList()
     private var roundLeftHues: List<Float> = emptyList()
     private var roundRightHues: List<Float> = emptyList()
+    private var roundBandLow: List<Float> = emptyList()
+    private var roundBandMid: List<Float> = emptyList()
+    private var roundBandHigh: List<Float> = emptyList()
+    private var roundLeftBandLow: List<Float> = emptyList()
+    private var roundLeftBandMid: List<Float> = emptyList()
+    private var roundLeftBandHigh: List<Float> = emptyList()
+    private var roundRightBandLow: List<Float> = emptyList()
+    private var roundRightBandMid: List<Float> = emptyList()
+    private var roundRightBandHigh: List<Float> = emptyList()
     private var visualization: VisualizationSettings = VisualizationSettings()
     private var channelCount: Int = 2
     private var isCaptureActive: Boolean = false
@@ -1907,6 +1926,15 @@ private class FloatingWaveformView(context: Context) : View(context) {
         roundHues: List<Float>,
         roundLeftHues: List<Float>,
         roundRightHues: List<Float>,
+        roundBandLow: List<Float>,
+        roundBandMid: List<Float>,
+        roundBandHigh: List<Float>,
+        roundLeftBandLow: List<Float>,
+        roundLeftBandMid: List<Float>,
+        roundLeftBandHigh: List<Float>,
+        roundRightBandLow: List<Float>,
+        roundRightBandMid: List<Float>,
+        roundRightBandHigh: List<Float>,
         visualization: VisualizationSettings,
         channelCount: Int,
         isCaptureActive: Boolean,
@@ -1922,6 +1950,15 @@ private class FloatingWaveformView(context: Context) : View(context) {
         this.roundHues = roundHues
         this.roundLeftHues = roundLeftHues
         this.roundRightHues = roundRightHues
+        this.roundBandLow = roundBandLow
+        this.roundBandMid = roundBandMid
+        this.roundBandHigh = roundBandHigh
+        this.roundLeftBandLow = roundLeftBandLow
+        this.roundLeftBandMid = roundLeftBandMid
+        this.roundLeftBandHigh = roundLeftBandHigh
+        this.roundRightBandLow = roundRightBandLow
+        this.roundRightBandMid = roundRightBandMid
+        this.roundRightBandHigh = roundRightBandHigh
         this.visualization = visualization
         this.channelCount = channelCount
         this.isCaptureActive = isCaptureActive
@@ -1967,7 +2004,9 @@ private class FloatingWaveformView(context: Context) : View(context) {
         }
 
         val fullColor = visualization.fullColorMode
-        val shaderKey = "${h.toInt()}_${visualization.colorPreset.name}_${visualization.useCustomColor}_${fullColor}_${visualization.customHue.toInt()}_${(visualization.customSaturation * 100).toInt()}_${(customV * 100).toInt()}"
+        val fcContrast = visualization.fullColorContrast
+        val fcLowBoost = visualization.fullColorLowBoost
+        val shaderKey = "${h.toInt()}_${visualization.colorPreset.name}_${visualization.useCustomColor}_${fullColor}_${(fcContrast * 10).toInt()}_${(fcLowBoost * 100).toInt()}_${visualization.customHue.toInt()}_${(visualization.customSaturation * 100).toInt()}_${(customV * 100).toInt()}"
         if (activeShaderKey != shaderKey || activeGradient == null) {
             activeShaderKey = shaderKey
             activeGradient = LinearGradient(
@@ -1997,23 +2036,42 @@ private class FloatingWaveformView(context: Context) : View(context) {
                 } else {
                     primaryColor
                 }
-                barPaint.shader = null
                 for (i in 0 until count) {
                     // Drain already-entered bars smoothly to flat dots when silence arrives
                     val amp = if (isCaptureActive && i < source.size) source[i].coerceIn(0f, 1f) else 0f
                     val bh = if (amp <= 0.002f) barW else (amp * maxBarH).coerceAtLeast(barW)
-                    barPaint.color = when {
-                        amp <= 0.002f -> idleDotColor
-                        fullColor -> {
-                            val hue = if (i < roundHues.size) roundHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
-                            Color.HSVToColor(floatArrayOf(hue, 0.92f, 0.98f))
-                        }
-                        else -> primaryColor
+                    val topY = cy - bh / 2f
+                    val botY = cy + bh / 2f
+                    if (amp <= 0.002f) {
+                        barPaint.shader = null
+                        barPaint.color = idleDotColor
+                    } else if (fullColor) {
+                        val bLow = if (i < roundBandLow.size) roundBandLow[i] else 0f
+                        val bMid = if (i < roundBandMid.size) roundBandMid[i] else 0f
+                        val bHigh = if (i < roundBandHigh.size) roundBandHigh[i] else 0f
+                        val grad = SeratoRgbMath.computeGradientColors(
+                            low = bLow,
+                            mid = bMid,
+                            high = bHigh,
+                            contrast = fcContrast,
+                            lowBoost = fcLowBoost,
+                            alpha = 240
+                        )
+                        barPaint.shader = LinearGradient(
+                            0f, topY, 0f, botY.coerceAtLeast(topY + 1f),
+                            intArrayOf(grad.tipArgb, grad.coreArgb, grad.tipArgb),
+                            floatArrayOf(0f, 0.5f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    } else {
+                        barPaint.shader = null
+                        barPaint.color = primaryColor
                     }
                     val left = i * slotW + (slotW - barW) / 2f
-                    rect.set(left, cy - bh / 2f, left + barW, cy + bh / 2f)
+                    rect.set(left, topY, left + barW, botY)
                     canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
                 }
+                barPaint.shader = null
             }
 
             VisualizationMode.STEREO_WAVEFORM -> {
@@ -2042,36 +2100,74 @@ private class FloatingWaveformView(context: Context) : View(context) {
                 } else {
                     secondaryColor
                 }
-                barPaint.shader = null
                 for (i in 0 until count) {
                     val left = i * slotW + (slotW - barW) / 2f
                     val lAmp = if (isCaptureActive && i < srcL.size) srcL[i].coerceIn(0f, 1f) else 0f
                     val lh = if (lAmp <= 0.002f) barW else (lAmp * laneMaxH).coerceAtLeast(barW)
-                    barPaint.color = when {
-                        lAmp <= 0.002f -> idleDotL
-                        fullColor -> {
-                            val hue = if (i < roundLeftHues.size) roundLeftHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
-                            Color.HSVToColor(floatArrayOf(hue, 0.92f, 0.98f))
-                        }
-                        else -> primaryColor
+                    val lTop = topCy - lh / 2f
+                    val lBot = topCy + lh / 2f
+                    if (lAmp <= 0.002f) {
+                        barPaint.shader = null
+                        barPaint.color = idleDotL
+                    } else if (fullColor) {
+                        val bLow = if (i < roundLeftBandLow.size) roundLeftBandLow[i] else 0f
+                        val bMid = if (i < roundLeftBandMid.size) roundLeftBandMid[i] else 0f
+                        val bHigh = if (i < roundLeftBandHigh.size) roundLeftBandHigh[i] else 0f
+                        val grad = SeratoRgbMath.computeGradientColors(
+                            low = bLow,
+                            mid = bMid,
+                            high = bHigh,
+                            contrast = fcContrast,
+                            lowBoost = fcLowBoost,
+                            alpha = 240
+                        )
+                        barPaint.shader = LinearGradient(
+                            0f, lTop, 0f, lBot.coerceAtLeast(lTop + 1f),
+                            intArrayOf(grad.tipArgb, grad.coreArgb, grad.tipArgb),
+                            floatArrayOf(0f, 0.5f, 1f),
+                            Shader.TileMode.CLAMP
+                        )
+                    } else {
+                        barPaint.shader = null
+                        barPaint.color = primaryColor
                     }
-                    rect.set(left, topCy - lh / 2f, left + barW, topCy + lh / 2f)
+                    rect.set(left, lTop, left + barW, lBot)
                     canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
                     if (!isMono) {
                         val rAmp = if (isCaptureActive && i < srcR.size) srcR[i].coerceIn(0f, 1f) else 0f
                         val rh = if (rAmp <= 0.002f) barW else (rAmp * laneMaxH).coerceAtLeast(barW)
-                        barPaint.color = when {
-                            rAmp <= 0.002f -> idleDotR
-                            fullColor -> {
-                                val hue = if (i < roundRightHues.size) roundRightHues[i] else AudioSignalAnalyzer.NEUTRAL_HUE
-                                Color.HSVToColor(floatArrayOf(hue, 0.84f, 0.94f))
-                            }
-                            else -> secondaryColor
+                        val rTop = botCy - rh / 2f
+                        val rBot = botCy + rh / 2f
+                        if (rAmp <= 0.002f) {
+                            barPaint.shader = null
+                            barPaint.color = idleDotR
+                        } else if (fullColor) {
+                            val bLow = if (i < roundRightBandLow.size) roundRightBandLow[i] else 0f
+                            val bMid = if (i < roundRightBandMid.size) roundRightBandMid[i] else 0f
+                            val bHigh = if (i < roundRightBandHigh.size) roundRightBandHigh[i] else 0f
+                            val grad = SeratoRgbMath.computeGradientColors(
+                                low = bLow,
+                                mid = bMid,
+                                high = bHigh,
+                                contrast = fcContrast,
+                                lowBoost = fcLowBoost,
+                                alpha = 232
+                            )
+                            barPaint.shader = LinearGradient(
+                                0f, rTop, 0f, rBot.coerceAtLeast(rTop + 1f),
+                                intArrayOf(grad.tipArgb, grad.coreArgb, grad.tipArgb),
+                                floatArrayOf(0f, 0.5f, 1f),
+                                Shader.TileMode.CLAMP
+                            )
+                        } else {
+                            barPaint.shader = null
+                            barPaint.color = secondaryColor
                         }
-                        rect.set(left, botCy - rh / 2f, left + barW, botCy + rh / 2f)
+                        rect.set(left, rTop, left + barW, rBot)
                         canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
                     }
                 }
+                barPaint.shader = null
             }
 
             VisualizationMode.FREQUENCY_SPECTRUM -> {
@@ -2103,12 +2199,7 @@ private class FloatingWaveformView(context: Context) : View(context) {
                     if (amp <= 0.006f) continue
                     if (fullColor) {
                         val freqHz = minF * (maxF / minF).pow((i + 0.5) / count.toDouble())
-                        val hue = when {
-                            freqHz < 250.0 -> AudioSignalAnalyzer.BASS_HUE
-                            freqHz < 2500.0 -> AudioSignalAnalyzer.MID_HUE
-                            else -> AudioSignalAnalyzer.HIGH_HUE
-                        }
-                        barPaint.color = Color.HSVToColor(floatArrayOf(hue, 0.92f, 0.98f))
+                        barPaint.color = SeratoRgbMath.spectrumBandArgb(freqHz)
                     }
                     val bh = (amp * maxH).coerceAtLeast(2.5f)
                     val left = i * slotW + (slotW - barW) / 2f

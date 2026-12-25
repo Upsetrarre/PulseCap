@@ -122,8 +122,12 @@
     <string name="settings_box_hsv_title">Box Tint Color (HSV)</string>
     <string name="settings_box_static_tone">Static Surface Shade</string>
     <string name="vis_custom_hsv_title">Waveform Color (HSV)</string>
-    <string name="vis_full_color_title">Full Color (Spectrum)</string>
-    <string name="vis_full_color_desc">Bass: red-orange · Mid: green · High: cyan-blue</string>
+    <string name="vis_full_color_title">Full Color (Serato RGB)</string>
+    <string name="vis_full_color_desc">Bass ≤180 Hz: red · Mid: green · High: blue (2048 FFT)</string>
+    <string name="vis_fc_contrast">Color Contrast</string>
+    <string name="vis_fc_low_boost">Low Boost</string>
+    <string name="vis_fc_smoothing">Color Smoothing</string>
+    <string name="vis_fc_reset">Reset Default</string>
     <string name="playback_channel_name">Audio Playback</string>
     <string name="playback_channel_description">Media controls for playing back saved recordings.</string>
     <string name="color_spectrum_more">More</string>

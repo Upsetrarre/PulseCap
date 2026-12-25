@@ -88,6 +88,9 @@ class SettingsRepository(context: Context) {
         val AUDIO_SOURCE_MODE = stringPreferencesKey("audio_source_mode")
         val VIS_USE_CUSTOM_COLOR = booleanPreferencesKey("vis_use_custom_color")
         val VIS_FULL_COLOR_MODE = booleanPreferencesKey("vis_full_color_mode")
+        val VIS_FULL_COLOR_CONTRAST = floatPreferencesKey("vis_full_color_contrast")
+        val VIS_FULL_COLOR_LOW_BOOST = floatPreferencesKey("vis_full_color_low_boost")
+        val VIS_FULL_COLOR_SMOOTHING = floatPreferencesKey("vis_full_color_smoothing")
         val VIS_CUSTOM_HUE = floatPreferencesKey("vis_custom_hue")
         val VIS_CUSTOM_SATURATION = floatPreferencesKey("vis_custom_saturation")
         val VIS_CUSTOM_VALUE = floatPreferencesKey("vis_custom_value")
@@ -180,6 +183,12 @@ class SettingsRepository(context: Context) {
                     backgroundOpacity = (prefs[Keys.VIS_BG_OPACITY] ?: 0.60f).coerceIn(0.10f, 0.95f),
                     useCustomColor = prefs[Keys.VIS_USE_CUSTOM_COLOR] ?: false,
                     fullColorMode = prefs[Keys.VIS_FULL_COLOR_MODE] ?: false,
+                    fullColorContrast = (prefs[Keys.VIS_FULL_COLOR_CONTRAST] ?: VisualizationSettings.DEFAULT_FULL_COLOR_CONTRAST)
+                        .coerceIn(VisualizationSettings.MIN_FULL_COLOR_CONTRAST, VisualizationSettings.MAX_FULL_COLOR_CONTRAST),
+                    fullColorLowBoost = (prefs[Keys.VIS_FULL_COLOR_LOW_BOOST] ?: VisualizationSettings.DEFAULT_FULL_COLOR_LOW_BOOST)
+                        .coerceIn(VisualizationSettings.MIN_FULL_COLOR_LOW_BOOST, VisualizationSettings.MAX_FULL_COLOR_LOW_BOOST),
+                    fullColorSmoothing = (prefs[Keys.VIS_FULL_COLOR_SMOOTHING] ?: VisualizationSettings.DEFAULT_FULL_COLOR_SMOOTHING)
+                        .coerceIn(VisualizationSettings.MIN_FULL_COLOR_SMOOTHING, VisualizationSettings.MAX_FULL_COLOR_SMOOTHING),
                     customHue = (prefs[Keys.VIS_CUSTOM_HUE] ?: 195f).coerceIn(0f, 360f),
                     customSaturation = (prefs[Keys.VIS_CUSTOM_SATURATION] ?: 0.0f).coerceIn(0f, 1f),
                     customValue = (prefs[Keys.VIS_CUSTOM_VALUE] ?: 0.98f).coerceIn(0f, 1f),
@@ -344,6 +353,18 @@ class SettingsRepository(context: Context) {
             prefs[Keys.VIS_BG_OPACITY] = vis.backgroundOpacity.coerceIn(0.10f, 0.95f)
             prefs[Keys.VIS_USE_CUSTOM_COLOR] = vis.useCustomColor
             prefs[Keys.VIS_FULL_COLOR_MODE] = vis.fullColorMode
+            prefs[Keys.VIS_FULL_COLOR_CONTRAST] = vis.fullColorContrast.coerceIn(
+                VisualizationSettings.MIN_FULL_COLOR_CONTRAST,
+                VisualizationSettings.MAX_FULL_COLOR_CONTRAST
+            )
+            prefs[Keys.VIS_FULL_COLOR_LOW_BOOST] = vis.fullColorLowBoost.coerceIn(
+                VisualizationSettings.MIN_FULL_COLOR_LOW_BOOST,
+                VisualizationSettings.MAX_FULL_COLOR_LOW_BOOST
+            )
+            prefs[Keys.VIS_FULL_COLOR_SMOOTHING] = vis.fullColorSmoothing.coerceIn(
+                VisualizationSettings.MIN_FULL_COLOR_SMOOTHING,
+                VisualizationSettings.MAX_FULL_COLOR_SMOOTHING
+            )
             prefs[Keys.VIS_CUSTOM_HUE] = vis.customHue.coerceIn(0f, 360f)
             prefs[Keys.VIS_CUSTOM_SATURATION] = vis.customSaturation.coerceIn(0f, 1f)
             prefs[Keys.VIS_CUSTOM_VALUE] = vis.customValue.coerceIn(0f, 1f)

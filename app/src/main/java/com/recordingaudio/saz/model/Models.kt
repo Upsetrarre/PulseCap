@@ -266,6 +266,9 @@ data class VisualizationSettings(
     val backgroundOpacity: Float = 0.60f,
     val useCustomColor: Boolean = false,
     val fullColorMode: Boolean = false,
+    val fullColorContrast: Float = DEFAULT_FULL_COLOR_CONTRAST,
+    val fullColorLowBoost: Float = DEFAULT_FULL_COLOR_LOW_BOOST,
+    val fullColorSmoothing: Float = DEFAULT_FULL_COLOR_SMOOTHING,
     val customHue: Float = 195f,
     val customSaturation: Float = 0.0f,
     val customValue: Float = 0.98f,
@@ -299,6 +302,15 @@ data class VisualizationSettings(
         const val DEFAULT_VN_SMOOTHING = 0.6f
         const val MIN_VN_SMOOTHING = 0.1f
         const val MAX_VN_SMOOTHING = 0.9f
+        const val DEFAULT_FULL_COLOR_CONTRAST = 2.9f
+        const val MIN_FULL_COLOR_CONTRAST = 1.0f
+        const val MAX_FULL_COLOR_CONTRAST = 5.0f
+        const val DEFAULT_FULL_COLOR_LOW_BOOST = 1.15f
+        const val MIN_FULL_COLOR_LOW_BOOST = 0.50f
+        const val MAX_FULL_COLOR_LOW_BOOST = 2.50f
+        const val DEFAULT_FULL_COLOR_SMOOTHING = 0.10f
+        const val MIN_FULL_COLOR_SMOOTHING = 0.05f
+        const val MAX_FULL_COLOR_SMOOTHING = 0.92f
         val ALLOWED_FFT_SIZES = listOf(256, 512, 1024, 2048, 4096)
 
         fun formatFrequency(freqHz: Int, unit: FrequencyUnit): String {
@@ -449,6 +461,15 @@ data class RecordingSnapshot(
     val roundWaveformHues: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 195f },
     val roundLeftHues: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 195f },
     val roundRightHues: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 195f },
+    val roundBandLow: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
+    val roundBandMid: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
+    val roundBandHigh: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
+    val roundLeftBandLow: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
+    val roundLeftBandMid: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
+    val roundLeftBandHigh: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
+    val roundRightBandLow: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
+    val roundRightBandMid: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
+    val roundRightBandHigh: List<Float> = List(VN_WAVEFORM_BAR_COUNT) { 0f },
     val waveformLeftBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
     val waveformRightBars: List<Float> = List(WAVEFORM_BAR_COUNT) { 0f },
     val spectrumBars: List<Float> = List(SPECTRUM_BAR_COUNT) { 0f },

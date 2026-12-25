@@ -122,8 +122,12 @@
     <string name="settings_box_hsv_title">Warna Kotak (HSV)</string>
     <string name="settings_box_static_tone">Kecerahan Warna Statis</string>
     <string name="vis_custom_hsv_title">Warna Waveform (HSV)</string>
-    <string name="vis_full_color_title">Full Color (Spektrum)</string>
-    <string name="vis_full_color_desc">Bass: merah-oranye · Mid: hijau · High: cyan-biru</string>
+    <string name="vis_full_color_title">Full Color (Serato RGB)</string>
+    <string name="vis_full_color_desc">Bass ≤180 Hz: merah · Mid: hijau · High: biru (2048 FFT)</string>
+    <string name="vis_fc_contrast">Kontras Warna</string>
+    <string name="vis_fc_low_boost">Low Boost</string>
+    <string name="vis_fc_smoothing">Smoothing Warna</string>
+    <string name="vis_fc_reset">Reset Default</string>
     <string name="playback_channel_name">Pemutar Audio</string>
     <string name="playback_channel_description">Kontrol media untuk memutar rekaman tersimpan.</string>
     <string name="color_spectrum_more">Selebihnya</string>

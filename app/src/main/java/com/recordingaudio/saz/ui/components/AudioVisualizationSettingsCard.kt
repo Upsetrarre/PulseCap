@@ -447,37 +447,128 @@ fun AudioVisualizationSettingsCard(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = stringResource(R.string.vis_full_color_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = stringResource(R.string.vis_full_color_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.vis_full_color_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.vis_full_color_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = visualization.fullColorMode,
+                            onCheckedChange = { enabled ->
+                                onUpdate(visualization.copy(fullColorMode = enabled))
+                            },
+                            modifier = Modifier.testTag("vis_full_color_switch")
                         )
                     }
-                    Switch(
-                        checked = visualization.fullColorMode,
-                        onCheckedChange = { enabled ->
-                            onUpdate(visualization.copy(fullColorMode = enabled))
-                        },
-                        modifier = Modifier.testTag("vis_full_color_switch")
-                    )
+
+                    if (visualization.fullColorMode) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                        VisSliderRow(
+                            label = stringResource(R.string.vis_fc_contrast),
+                            valueText = String.format(Locale.US, "%.1f", visualization.fullColorContrast),
+                            value = visualization.fullColorContrast,
+                            range = VisualizationSettings.MIN_FULL_COLOR_CONTRAST..VisualizationSettings.MAX_FULL_COLOR_CONTRAST,
+                            testTag = "vis_fc_contrast_slider",
+                            onChange = { raw ->
+                                onUpdate(
+                                    visualization.copy(
+                                        fullColorContrast = raw.coerceIn(
+                                            VisualizationSettings.MIN_FULL_COLOR_CONTRAST,
+                                            VisualizationSettings.MAX_FULL_COLOR_CONTRAST
+                                        )
+                                    )
+                                )
+                            }
+                        )
+
+                        VisSliderRow(
+                            label = stringResource(R.string.vis_fc_low_boost),
+                            valueText = String.format(Locale.US, "%.2fx", visualization.fullColorLowBoost),
+                            value = visualization.fullColorLowBoost,
+                            range = VisualizationSettings.MIN_FULL_COLOR_LOW_BOOST..VisualizationSettings.MAX_FULL_COLOR_LOW_BOOST,
+                            testTag = "vis_fc_low_boost_slider",
+                            onChange = { raw ->
+                                onUpdate(
+                                    visualization.copy(
+                                        fullColorLowBoost = raw.coerceIn(
+                                            VisualizationSettings.MIN_FULL_COLOR_LOW_BOOST,
+                                            VisualizationSettings.MAX_FULL_COLOR_LOW_BOOST
+                                        )
+                                    )
+                                )
+                            }
+                        )
+
+                        VisSliderRow(
+                            label = stringResource(R.string.vis_fc_smoothing),
+                            valueText = String.format(Locale.US, "%.2f", visualization.fullColorSmoothing),
+                            value = visualization.fullColorSmoothing,
+                            range = VisualizationSettings.MIN_FULL_COLOR_SMOOTHING..VisualizationSettings.MAX_FULL_COLOR_SMOOTHING,
+                            testTag = "vis_fc_smoothing_slider",
+                            onChange = { raw ->
+                                onUpdate(
+                                    visualization.copy(
+                                        fullColorSmoothing = raw.coerceIn(
+                                            VisualizationSettings.MIN_FULL_COLOR_SMOOTHING,
+                                            VisualizationSettings.MAX_FULL_COLOR_SMOOTHING
+                                        )
+                                    )
+                                )
+                            }
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    onUpdate(
+                                        visualization.copy(
+                                            fullColorContrast = VisualizationSettings.DEFAULT_FULL_COLOR_CONTRAST,
+                                            fullColorLowBoost = VisualizationSettings.DEFAULT_FULL_COLOR_LOW_BOOST,
+                                            fullColorSmoothing = VisualizationSettings.DEFAULT_FULL_COLOR_SMOOTHING
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.testTag("vis_fc_reset_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.RestartAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.vis_fc_reset),
+                                    modifier = Modifier.padding(start = 6.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

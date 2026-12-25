@@ -319,7 +319,9 @@ class AudioRecordingService : Service() {
                         vnSensitivity = vis.vnSensitivity,
                         vnScrollSpeed = vis.vnScrollSpeed,
                         vnSilenceThreshold = vis.vnSilenceThreshold,
-                        vnSmoothing = vis.vnSmoothing
+                        vnSmoothing = vis.vnSmoothing,
+                        fullColorEnabled = vis.fullColorMode,
+                        fullColorSmoothing = vis.fullColorSmoothing
                     )
                     _snapshot.update { it.copy(visualization = vis, animationPreset = saved.animationPreset) }
                     mainHandler.post {
@@ -446,7 +448,9 @@ class AudioRecordingService : Service() {
                         vnSensitivity = vis.vnSensitivity,
                         vnScrollSpeed = vis.vnScrollSpeed,
                         vnSilenceThreshold = vis.vnSilenceThreshold,
-                        vnSmoothing = vis.vnSmoothing
+                        vnSmoothing = vis.vnSmoothing,
+                        fullColorEnabled = vis.fullColorMode,
+                        fullColorSmoothing = vis.fullColorSmoothing
                     )
                     analyzer = pcmAnalyzer
 
@@ -598,7 +602,9 @@ class AudioRecordingService : Service() {
                         vnSensitivity = vis.vnSensitivity,
                         vnScrollSpeed = vis.vnScrollSpeed,
                         vnSilenceThreshold = vis.vnSilenceThreshold,
-                        vnSmoothing = vis.vnSmoothing
+                        vnSmoothing = vis.vnSmoothing,
+                        fullColorEnabled = vis.fullColorMode,
+                        fullColorSmoothing = vis.fullColorSmoothing
                     )
                     analyzer = pcmAnalyzer
 
@@ -932,6 +938,16 @@ class AudioRecordingService : Service() {
                     } else {
                         analysis.roundRightHues.toList()
                     }
+                    val zeroBandList = if (lowPerfVisualizer) List(activeVisualization.vnBarCount) { 0f } else null
+                    val bandLow = zeroBandList ?: analysis.roundBandLow.toList()
+                    val bandMid = zeroBandList ?: analysis.roundBandMid.toList()
+                    val bandHigh = zeroBandList ?: analysis.roundBandHigh.toList()
+                    val leftBandLow = zeroBandList ?: analysis.roundLeftBandLow.toList()
+                    val leftBandMid = zeroBandList ?: analysis.roundLeftBandMid.toList()
+                    val leftBandHigh = zeroBandList ?: analysis.roundLeftBandHigh.toList()
+                    val rightBandLow = zeroBandList ?: analysis.roundRightBandLow.toList()
+                    val rightBandMid = zeroBandList ?: analysis.roundRightBandMid.toList()
+                    val rightBandHigh = zeroBandList ?: analysis.roundRightBandHigh.toList()
                     _snapshot.update { prev ->
                         prev.copy(
                             amplitude = analysis.rms,
@@ -942,6 +958,15 @@ class AudioRecordingService : Service() {
                             roundWaveformHues = roundHueList,
                             roundLeftHues = roundLeftHueList,
                             roundRightHues = roundRightHueList,
+                            roundBandLow = bandLow,
+                            roundBandMid = bandMid,
+                            roundBandHigh = bandHigh,
+                            roundLeftBandLow = leftBandLow,
+                            roundLeftBandMid = leftBandMid,
+                            roundLeftBandHigh = leftBandHigh,
+                            roundRightBandLow = rightBandLow,
+                            roundRightBandMid = rightBandMid,
+                            roundRightBandHigh = rightBandHigh,
                             waveformLeftBars = leftBars,
                             waveformRightBars = rightBars,
                             spectrumBars = bars,
