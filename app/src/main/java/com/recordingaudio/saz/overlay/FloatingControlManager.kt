@@ -468,7 +468,7 @@ class FloatingControlManager(
             showWaveformWindowIfNeeded()
             val bgAlpha = (snapshot.visualization.backgroundOpacity.coerceIn(0.10f, 0.95f) * 255f).roundToInt()
             (waveformWindowView?.background as? GradientDrawable)?.apply {
-                setColor(Color.argb(bgAlpha, 0x1A, 0x1B, 0x1F))
+                setColor(Color.argb(bgAlpha, 0x08, 0x0A, 0x0E))
                 setStroke(dp(1), Color.argb(38, 255, 255, 255))
             }
             waveformCanvasView?.updateState(
@@ -543,7 +543,7 @@ class FloatingControlManager(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#B81A1B1F"))
+                setColor(Color.parseColor("#B8080A0E"))
                 setStroke(dp(1), Color.parseColor("#26FFFFFF"))
             }
         }
@@ -2055,8 +2055,10 @@ private class FloatingWaveformView(context: Context) : View(context) {
                             high = bHigh,
                             contrast = fcContrast,
                             lowBoost = fcLowBoost,
-                            alpha = 240
+                            alpha = 255
                         )
+                        barPaint.color = Color.WHITE
+                        barPaint.alpha = 255
                         barPaint.shader = LinearGradient(
                             0f, topY, 0f, botY.coerceAtLeast(topY + 1f),
                             intArrayOf(grad.tipArgb, grad.coreArgb, grad.tipArgb),
@@ -2066,12 +2068,14 @@ private class FloatingWaveformView(context: Context) : View(context) {
                     } else {
                         barPaint.shader = null
                         barPaint.color = primaryColor
+                        barPaint.alpha = 255
                     }
                     val left = i * slotW + (slotW - barW) / 2f
                     rect.set(left, topY, left + barW, botY)
                     canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
                 }
                 barPaint.shader = null
+                barPaint.alpha = 255
             }
 
             VisualizationMode.STEREO_WAVEFORM -> {
@@ -2119,8 +2123,10 @@ private class FloatingWaveformView(context: Context) : View(context) {
                             high = bHigh,
                             contrast = fcContrast,
                             lowBoost = fcLowBoost,
-                            alpha = 240
+                            alpha = 255
                         )
+                        barPaint.color = Color.WHITE
+                        barPaint.alpha = 255
                         barPaint.shader = LinearGradient(
                             0f, lTop, 0f, lBot.coerceAtLeast(lTop + 1f),
                             intArrayOf(grad.tipArgb, grad.coreArgb, grad.tipArgb),
@@ -2130,6 +2136,7 @@ private class FloatingWaveformView(context: Context) : View(context) {
                     } else {
                         barPaint.shader = null
                         barPaint.color = primaryColor
+                        barPaint.alpha = 255
                     }
                     rect.set(left, lTop, left + barW, lBot)
                     canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
@@ -2151,8 +2158,10 @@ private class FloatingWaveformView(context: Context) : View(context) {
                                 high = bHigh,
                                 contrast = fcContrast,
                                 lowBoost = fcLowBoost,
-                                alpha = 232
+                                alpha = 255
                             )
+                            barPaint.color = Color.WHITE
+                            barPaint.alpha = 255
                             barPaint.shader = LinearGradient(
                                 0f, rTop, 0f, rBot.coerceAtLeast(rTop + 1f),
                                 intArrayOf(grad.tipArgb, grad.coreArgb, grad.tipArgb),
@@ -2162,12 +2171,14 @@ private class FloatingWaveformView(context: Context) : View(context) {
                         } else {
                             barPaint.shader = null
                             barPaint.color = secondaryColor
+                            barPaint.alpha = 255
                         }
                         rect.set(left, rTop, left + barW, rBot)
                         canvas.drawRoundRect(rect, barW / 2f, barW / 2f, barPaint)
                     }
                 }
                 barPaint.shader = null
+                barPaint.alpha = 255
             }
 
             VisualizationMode.FREQUENCY_SPECTRUM -> {
@@ -2187,6 +2198,8 @@ private class FloatingWaveformView(context: Context) : View(context) {
 
                 if (!isAudio || spectrumBars.isEmpty()) return
 
+                barPaint.color = Color.WHITE
+                barPaint.alpha = 255
                 barPaint.shader = if (fullColor) null else activeGradient
                 val count = spectrumBars.size
                 val slotW = w / count.toFloat()
