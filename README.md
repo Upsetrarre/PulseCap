@@ -1,6 +1,6 @@
 # Audio Recording
 
-![Version](https://img.shields.io/badge/version-v0.2.5_(Build_21)-2dd4bf)
+![Version](https://img.shields.io/github/v/release/Upsetrarre/PulseCap?include_prereleases&label=version&color=2dd4bf)
 ![Platform](https://img.shields.io/badge/Android-10%2B_for_internal_capture-38bdf8)
 ![ABI](https://img.shields.io/badge/ABI-arm64--v8a-64748b)
 ![License](https://img.shields.io/badge/license-MIT-34d399)
